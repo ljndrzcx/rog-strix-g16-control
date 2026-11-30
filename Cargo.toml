@@ -1,0 +1,23 @@
+[package]
+name = "rog-g614"
+version = "0.1.0"
+edition = "2021"
+description = "Controlador ligero y CLI a medida para ASUS ROG Strix G16 (G614PR) en Linux/NixOS"
+
+[lib]
+name = "rog_g614"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rog-g614d"
+path = "src/bin/rog-g614d.rs"
+
+[[bin]]
+name = "rogctl"
+path = "src/bin/rogctl.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

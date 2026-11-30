@@ -1,0 +1,26 @@
+# Configuración de ejemplo para rog-g614d (/etc/rog-g614/config.toml)
+
+socket_path = "/run/rog-g614d.sock"
+
+# Perfil automático al conectar/desconectar el cargador (ADP0)
+ac_profile = "performance"
+bat_profile = "quiet"
+
+# Límite máximo de carga de batería (40..100)
+charge_limit = 80
+
+# Remapear la tecla Copilot (LeftMeta + LeftShift + F23) a Right Ctrl
+remap_copilot_to_rctrl = true
+
+# Keycodes de M4 y M5 (verifica los exactos de tu unidad con: sudo rogctl keys-debug)
+m4_keycodes = [203, 186]
+m5_keycodes = [202, 148]
+
+# Acciones: "cycle_profile", "cycle_brightness", "none", o un comando shell
+m4_action = "cycle_profile"
+m5_action = "cycle_brightness"
+
+# Aura RGB inicial al arrancar (opcional; deja vacío "" para no tocar al boot)
+initial_aura_color = ""
+initial_aura_mode = "static"
+initial_kbd_brightness = 2

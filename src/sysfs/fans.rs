@@ -188,6 +188,18 @@ pub fn write_fan_curve(curve: &FanCurve) -> io::Result<()> {
     )
 }
 
+/// Activa las curvas personalizadas almacenadas en el EC para los 3 ventiladores (`enable = 1`).
+/// `asus-wmi` resetea `pwm{1,2,3}_enable` a `2` cada vez que cambia `platform_profile`.
+pub fn enable_custom_curves() -> io::Result<()> {
+    let hwmon = find_hwmon("asus_custom_fan_curve").ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "hwmon asus_custom_fan_curve no encontrado")
+    })?;
+    for ch in 1..=3 {
+        write_value(hwmon.join(format!("pwm{ch}_enable")), "1")?;
+    }
+    Ok(())
+}
+
 /// Devuelve los 3 ventiladores al control automático de fábrica del EC (`enable = 2`).
 pub fn reset_fans_auto() -> io::Result<()> {
     let hwmon = find_hwmon("asus_custom_fan_curve").ok_or_else(|| {

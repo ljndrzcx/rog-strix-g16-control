@@ -15,7 +15,7 @@ use rog_g614::input::evdev::{
 };
 use rog_g614::input::mapper::CopilotMapper;
 use rog_g614::protocol::execute_command;
-use rog_g614::sysfs::{battery, profile};
+use rog_g614::sysfs::{battery, fans, profile};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -133,6 +133,7 @@ fn apply_power_profile(
         if let Err(e) = profile::set_profile(p) {
             eprintln!("[rog-g614d] Aviso: no se pudo aplicar perfil {}: {e}", p.as_str());
         } else {
+            let _ = fans::enable_custom_curves();
             if let Ok(mut guard) = last_profile.lock() {
                 *guard = Some(p);
             }
@@ -202,6 +203,7 @@ fn run_action(
             thread::sleep(Duration::from_millis(80));
             let current = profile::read_profile().ok();
             if before.is_some() && current != before {
+                let _ = fans::enable_custom_curves();
                 if let Ok(mut guard) = last_profile.lock() {
                     *guard = current;
                 }
@@ -212,6 +214,7 @@ fn run_action(
             }
             match profile::cycle_profile() {
                 Ok(p) => {
+                    let _ = fans::enable_custom_curves();
                     if let Ok(mut guard) = last_profile.lock() {
                         *guard = Some(p);
                     }

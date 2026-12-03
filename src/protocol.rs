@@ -94,13 +94,17 @@ pub fn execute_command(tokens: &[String]) -> Result<String, String> {
                 .map(|p| p.as_str().to_string())
                 .map_err(|e| e.to_string()),
             Some("next") => profile::cycle_profile()
-                .map(|p| format!("Perfil cambiado a: {}", p.as_str()))
+                .map(|p| {
+                    let _ = fans::enable_custom_curves();
+                    format!("Perfil cambiado a: {}", p.as_str())
+                })
                 .map_err(|e| e.to_string()),
             Some("set") => {
                 let raw = tokens.get(2).ok_or("Uso: profile set <quiet|balanced|performance>")?;
                 let p = profile::PlatformProfile::from_str(raw)
                     .ok_or_else(|| format!("Perfil inválido '{raw}'"))?;
                 profile::set_profile(p).map_err(|e| e.to_string())?;
+                let _ = fans::enable_custom_curves();
                 Ok(format!("Perfil aplicado: {}", p.as_str()))
             }
             Some(other) => Err(format!("Subcomando profile desconocido: {other}")),

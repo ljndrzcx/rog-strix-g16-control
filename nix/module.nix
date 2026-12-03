@@ -24,19 +24,7 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      description = "Paquete que provee rog-g614d y rogctl.";
-    };
-
-    enableGui = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Instala la interfaz gráfica nativa Qt6 (rog-gui) y su entrada de escritorio.";
-    };
-
-    guiPackage = lib.mkOption {
-      type = lib.types.nullOr lib.types.package;
-      default = null;
-      description = "Paquete que provee rog-gui.";
+      description = "Paquete que provee rog-g614d, rogctl y rog-tui.";
     };
 
     acProfile = lib.mkOption {
@@ -107,9 +95,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages =
-      [ cfg.package ]
-      ++ lib.optional (cfg.enableGui && cfg.guiPackage != null) cfg.guiPackage;
+    environment.systemPackages = [ cfg.package ];
 
     # uinput es necesario para reemitir Right Ctrl cuando remapCopilotToRightCtrl = true
     boot.kernelModules = lib.mkIf cfg.remapCopilotToRightCtrl [ "uinput" ];

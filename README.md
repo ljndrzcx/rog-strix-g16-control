@@ -1,10 +1,10 @@
 # rog-strix-g16-control
 
-Controlador ligero hecho a medida para el **ASUS ROG Strix G16 (G614PR)** en Linux/NixOS, como reemplazo de `asusd`/`asusctl`.
+Controlador ligero, CLI y TUI **100% en Rust (`ratatui`)** hecho a medida para el **ASUS ROG Strix G16 (`G614PR`)** en Linux/NixOS, como reemplazo de `asusd`/`asusctl`.
 
-- `rog-g614d`: daemon (perfiles AC/batería, ventiladores, límites de potencia, Aura RGB, LampArray de 8 LEDs, teclas M4/M5 y Copilot → Ctrl derecho).
-- `rogctl`: CLI que habla con el daemon por `/run/rog-g614d.sock`.
-- `gui/rog_gui.py`: interfaz Qt6 estilo G-Helper (RGB en vivo, 3 presets, curvas de ventilador).
+- `rog-g614d`: daemon (perfiles AC/batería, ventiladores, límites de potencia, Aura RGB `0x5a/0x5d`, LampArray `0x59` de 8 LEDs, teclas M4/M5 y Copilot → `Right Ctrl`).
+- `rogctl`: CLI que habla con el daemon por `/run/rog-g614d.sock` (también acepta `rogctl tui`).
+- `rog-tui`: interfaz terminal `ratatui` con telemetría en vivo, RGB en tiempo real (Aura + 8 LEDs TrueColor + 3 presets en `~/.config/rog-g614/rgb_presets.json`), sliders de potencia/batería/MUX y gráfica Braille de curvas de ventilador.
 
 ## Uso rápido
 
@@ -13,10 +13,16 @@ cargo build --release
 sudo systemctl stop asusd
 sudo modprobe uinput
 sudo ./target/release/rog-g614d --config ./config.example.toml
-./target/release/rogctl status      # en otra terminal
-./run-gui.sh                        # GUI
+
+# En otra terminal (sin sudo):
+./target/release/rog-tui
+# o:
+./target/release/rogctl status
 ```
 
-## Estado
+## Atajos en `rog-tui`
 
-Probado en hardware real (BIOS `G614PR.316`, kernel 7.3.6). El módulo NixOS (`nix/module.nix`) y `nix build` todavía no están verificados.
+- `Tab` / `F1`–`F3`: cambiar pestaña (*Aura & 8 LEDs* · *Potencia & GPU* · *Curvas Fan*)
+- `1` / `2` / `3`: perfil Silencioso / Balanceado / Turbo
+- `↑` `↓` `←` `→` (`Shift` paso rápido): navegar y ajustar sliders (RGB en tiempo real)
+- `s`: guardar preset RGB en el slot seleccionado (`1–3`) · `Enter`: aplicar / cargar · `m`: aplicar 8 LEDs · `f`: cambiar ventilador · `r`: restaurar Auto (EC) · `q`: salir

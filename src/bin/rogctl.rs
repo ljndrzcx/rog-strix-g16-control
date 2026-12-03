@@ -17,6 +17,13 @@ fn main() {
     }
 
     match args[0].as_str() {
+        "tui" => {
+            if let Err(e) = rog_g614::tui::run_tui() {
+                eprintln!("Error en TUI: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         "status" => {
             print!("{}", format_status());
             return;

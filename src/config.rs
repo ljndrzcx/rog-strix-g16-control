@@ -7,6 +7,8 @@ use crate::sysfs::profile::PlatformProfile;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub socket_path: String,
+    pub socket_group: String,
+    pub state_path: String,
     pub ac_profile: Option<PlatformProfile>,
     pub bat_profile: Option<PlatformProfile>,
     pub charge_limit: Option<u8>,
@@ -24,6 +26,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             socket_path: "/run/rog-g614d.sock".into(),
+            socket_group: "wheel".into(),
+            state_path: "/var/lib/rog-g614/state.json".into(),
             ac_profile: Some(PlatformProfile::Performance),
             bat_profile: Some(PlatformProfile::Quiet),
             charge_limit: Some(80),
@@ -58,6 +62,8 @@ impl Config {
             let val = v.trim().trim_matches('"').trim_matches('\'');
             match key {
                 "socket_path" => cfg.socket_path = val.to_string(),
+                "socket_group" => cfg.socket_group = val.to_string(),
+                "state_path" => cfg.state_path = val.to_string(),
                 "ac_profile" => cfg.ac_profile = PlatformProfile::from_str(val),
                 "bat_profile" => cfg.bat_profile = PlatformProfile::from_str(val),
                 "charge_limit" => cfg.charge_limit = val.parse().ok(),

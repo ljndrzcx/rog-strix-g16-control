@@ -5,6 +5,8 @@ let
   formatList = xs: "[${lib.concatMapStringsSep ", " toString xs}]";
   configFile = pkgs.writeText "rog-g614-config.toml" ''
     socket_path = "/run/rog-g614d.sock"
+    socket_group = "${cfg.socketGroup}"
+    state_path = "/var/lib/rog-g614/state.json"
     ac_profile = "${cfg.acProfile}"
     bat_profile = "${cfg.batteryProfile}"
     charge_limit = ${toString cfg.chargeLimit}
@@ -25,6 +27,12 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       description = "Paquete que provee rog-g614d, rogctl y rog-tui.";
+    };
+
+    socketGroup = lib.mkOption {
+      type = lib.types.str;
+      default = "wheel";
+      description = "Grupo POSIX con acceso 0660 a /run/rog-g614d.sock.";
     };
 
     acProfile = lib.mkOption {
@@ -107,8 +115,19 @@ in
       conflicts = [ "asusd.service" ];
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/rog-g614d --config ${configFile}";
+        StateDirectory = "rog-g614";
         Restart = "on-failure";
         RestartSec = 2;
+      };
+    };
+
+    systemd.services.rog-g614-resume = {
+      description = "Restore ROG G614PR RGB, charge limit and custom fan curves after suspend";
+      after = [ "post-resume.target" "rog-g614d.service" ];
+      wantedBy = [ "post-resume.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${cfg.package}/bin/rogctl restore";
       };
     };
   };

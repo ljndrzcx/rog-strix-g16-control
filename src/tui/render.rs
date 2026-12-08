@@ -9,7 +9,7 @@ use ratatui::Frame;
 
 use super::state::{
     parse_hex_rgb, ActiveTab, AppState, AuraTarget, AURA_MODES, AURA_SPEEDS, AURA_ZONES,
-    QUICK_COLORS,
+    LED_NAMES, LED_SHORT, LED_VISUAL_ROWS, QUICK_COLORS,
 };
 
 const BG: Color = Color::Rgb(17, 20, 27);
@@ -211,7 +211,7 @@ fn draw_aura_tab(frame: &mut Frame, area: Rect, app: &AppState) {
     let [r, g, b] = app.current_rgb();
     let target_label = match app.aura_target {
         AuraTarget::Global => "Global Aura (0x5D)".to_string(),
-        AuraTarget::Led(i) => format!("LED #{i} (LampArray 8 LEDs)"),
+        AuraTarget::Led(i) => LED_NAMES[i.min(7)].to_string(),
     };
 
     let rows: Vec<Line> = vec![
@@ -274,12 +274,12 @@ fn draw_aura_tab(frame: &mut Frame, area: Rect, app: &AppState) {
         right[0],
     );
 
-    // 8 LEDs independientes (2 filas de 4)
+    // 8 LEDs independientes en orden físico Izq -> Der (Fila 0: Teclado, Fila 1: Lightbar)
+    let row_tags = ["Tecl: ", "Barr: "];
     let mut led_lines = Vec::new();
-    for row_i in 0..2 {
-        let mut spans = vec![Span::raw(" ")];
-        for col_i in 0..4 {
-            let idx = row_i * 4 + col_i;
+    for (row_i, row_ids) in LED_VISUAL_ROWS.iter().enumerate() {
+        let mut spans = vec![Span::styled(row_tags[row_i], Style::default().fg(MUTED))];
+        for &idx in row_ids {
             let [lr, lg, lb] = app.led_rgb[idx];
             let selected = app.aura_target == AuraTarget::Led(idx);
             let fg_c = if (lr as u16 + lg as u16 + lb as u16) > 400 {
@@ -287,7 +287,8 @@ fn draw_aura_tab(frame: &mut Frame, area: Rect, app: &AppState) {
             } else {
                 Color::White
             };
-            let label = if selected { format!("[L{idx}]") } else { format!(" L{idx} ") };
+            let short = LED_SHORT[idx].trim();
+            let label = if selected { format!("[{short}]") } else { format!(" {short} ") };
             spans.push(Span::styled(
                 label,
                 Style::default().bg(Color::Rgb(lr, lg, lb)).fg(fg_c).add_modifier(Modifier::BOLD),

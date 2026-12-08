@@ -13,6 +13,30 @@ pub const AURA_MODES: &[&str] = &["static", "breathe", "cycle", "wave", "pulse"]
 pub const AURA_SPEEDS: &[&str] = &["low", "med", "high"];
 pub const AURA_ZONES: &[&str] = &["all", "key1", "key2", "key3", "key4", "lightbar"];
 
+/// Nombres físicos verificados en el ASUS ROG Strix G16 (G614PR).
+pub const LED_NAMES: [&str; 8] = [
+    "L0 · Teclado Ext. Izq",
+    "L1 · Teclado Med. Izq",
+    "L2 · Teclado Med. Der",
+    "L3 · Teclado Ext. Der",
+    "L4 · Lightbar Der. 2",
+    "L5 · Lightbar Izq. Ext",
+    "L6 · Lightbar Der. 1",
+    "L7 · Lightbar Izq",
+];
+
+pub const LED_SHORT: [&str; 8] = [
+    "K-Izq", "K-MI ", "K-MD ", "K-Der",
+    "B-Dr2", "B-IzE", "B-Dr1", "B-Izq",
+];
+
+/// Orden visual izquierda → derecha en el chasis:
+/// Fila 0 = Teclado (0, 1, 2, 3), Fila 1 = Lightbar (5, 7, 6, 4).
+pub const LED_VISUAL_ROWS: [[usize; 4]; 2] = [
+    [0, 1, 2, 3],
+    [5, 7, 6, 4],
+];
+
 pub const QUICK_COLORS: &[(&str, [u8; 3])] = &[
     ("ROG Red", [0xff, 0x00, 0x33]),
     ("Cobalt", [0x33, 0x66, 0xff]),

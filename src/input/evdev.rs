@@ -3,6 +3,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 
+use crate::sysfs::sys_path;
+
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
 pub const SYN_REPORT: u16 = 0x00;
@@ -66,7 +68,7 @@ pub struct InputDeviceInfo {
 /// Descubre los nodos `/dev/input/event*` pertenecientes a ASUS N-KEY (`0b05:19b6`) o `Asus WMI hotkeys`.
 pub fn discover_asus_inputs() -> Vec<InputDeviceInfo> {
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir("/sys/class/input") else {
+    let Ok(entries) = fs::read_dir(sys_path("/sys/class/input")) else {
         return out;
     };
     for entry in entries.flatten() {
@@ -97,7 +99,7 @@ pub fn discover_asus_inputs() -> Vec<InputDeviceInfo> {
                 .unwrap_or(false);
 
         out.push(InputDeviceInfo {
-            event_path: PathBuf::from("/dev/input").join(fname),
+            event_path: sys_path("/dev/input").join(fname),
             name,
             vendor,
             product,
@@ -197,5 +199,62 @@ impl Drop for VirtualKeyboard {
         unsafe {
             let _ = ioctl(self.file.as_raw_fd(), UI_DEV_DESTROY);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sysfs::fake::FakeRoot;
+
+    fn input(r: &FakeRoot, ev: &str, name: &str, vendor: &str, product: &str, led: Option<&str>) {
+        let d = format!("/sys/class/input/{ev}/device");
+        r.write(&format!("{d}/name"), &format!("{name}\n"))
+            .write(&format!("{d}/id/vendor"), &format!("{vendor}\n"))
+            .write(&format!("{d}/id/product"), &format!("{product}\n"));
+        if let Some(l) = led {
+            r.write(&format!("{d}/capabilities/led"), l);
+        }
+    }
+
+    #[test]
+    fn discovers_nkey_and_wmi_nodes() {
+        let r = FakeRoot::new();
+        assert!(discover_asus_inputs().is_empty());
+        input(&r, "event7", "Asus Keyboard", "0B05", "19B6", Some("7\n"));
+        input(&r, "event3", "Asus Keyboard", "0b05", "19b6", Some("0\n"));
+        input(&r, "event5", "Asus Keyboard", "0b05", "19b6", None);
+        input(&r, "event4", "Asus WMI hotkeys", "0000", "0000", Some("1\n"));
+        input(&r, "event9", "Logitech", "046d", "19b6", Some("1\n"));
+        input(&r, "event8", "Other", "0b05", "1866", Some("1\n"));
+        input(&r, "input7", "Asus Keyboard", "0b05", "19b6", Some("1\n"));
+        let d = discover_asus_inputs();
+        let paths: Vec<_> = d.iter().map(|x| x.event_path.clone()).collect();
+        let want: Vec<_> = ["event3", "event4", "event5", "event7"].iter().map(|e| r.path(&format!("/dev/input/{e}"))).collect();
+        assert_eq!(paths, want);
+        let kbd: Vec<bool> = d.iter().map(|x| x.is_keyboard).collect();
+        assert_eq!(kbd, [false, false, false, true]);
+        assert_eq!((d[3].vendor.as_str(), d[3].product.as_str(), d[3].name.as_str()), ("0b05", "19b6", "Asus Keyboard"));
+    }
+
+    #[test]
+    fn read_event_decodes_struct_and_eof() {
+        let r = FakeRoot::new();
+        let mut raw = Vec::new();
+        for (t, c, v) in [(EV_KEY, KEY_PROG4, 1i32), (EV_SYN, SYN_REPORT, 0)] {
+            raw.extend_from_slice(&5i64.to_ne_bytes());
+            raw.extend_from_slice(&6i64.to_ne_bytes());
+            raw.extend_from_slice(&t.to_ne_bytes());
+            raw.extend_from_slice(&c.to_ne_bytes());
+            raw.extend_from_slice(&v.to_ne_bytes());
+        }
+        raw.extend_from_slice(&[0u8; 10]);
+        std::fs::write(r.path("/ev"), raw).unwrap();
+        let mut f = File::open(r.path("/ev")).unwrap();
+        let e = read_event(&mut f).unwrap();
+        assert_eq!((e.tv_sec, e.tv_usec, e.type_, e.code, e.value), (5, 6, EV_KEY, KEY_PROG4, 1));
+        let s = read_event(&mut f).unwrap();
+        assert_eq!((s.type_, s.code, s.value), (EV_SYN, SYN_REPORT, 0));
+        assert_eq!(read_event(&mut f).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 }

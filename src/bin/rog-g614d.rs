@@ -19,7 +19,7 @@ use rog_g614::input::evdev::{
 };
 use rog_g614::input::mapper::CopilotMapper;
 use rog_g614::protocol::execute_command;
-use rog_g614::sysfs::{battery, fans, profile};
+use rog_g614::sysfs::{battery, fans, profile, sys_path};
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -180,7 +180,7 @@ fn configure_socket_permissions(path: &Path, group_name: &str) {
 }
 
 fn lookup_group_gid(group_name: &str) -> Option<u32> {
-    parse_group_gid(&fs::read_to_string("/etc/group").ok()?, group_name)
+    parse_group_gid(&fs::read_to_string(sys_path("/etc/group")).ok()?, group_name)
 }
 
 /// `name:pw:gid:...`; una línea vacía o malformada se salta (antes `?` abortaba toda la búsqueda).
@@ -478,5 +478,252 @@ mod tests {
         run_action("true", &cfg, &AtomicU8::new(0), &Mutex::new(None), &Mutex::new(PersistedState::default()));
         thread::sleep(Duration::from_millis(500));
         assert_eq!(zombie_children(), 0);
+    }
+}
+
+#[cfg(test)]
+mod fs_tests {
+    use super::*;
+    use rog_g614::input::evdev::KEY_PROG4;
+    use rog_g614::sysfs::set_sys_root;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicUsize;
+
+    const PROFILE: &str = "/sys/firmware/acpi/platform_profile";
+    const CURVE: &str = "/sys/class/hwmon/hwmon5";
+    const LIMIT: &str = "/sys/class/power_supply/BAT0/charge_control_end_threshold";
+
+    struct Root(PathBuf);
+    impl Root {
+        fn new() -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let d = std::env::temp_dir().join(format!("rogd_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(&d).unwrap();
+            set_sys_root(&d);
+            Root(d)
+        }
+        fn p(&self, abs: &str) -> PathBuf {
+            self.0.join(abs.trim_start_matches('/'))
+        }
+        fn w(&self, abs: &str, s: &str) -> &Self {
+            fs::create_dir_all(self.p(abs).parent().unwrap()).unwrap();
+            fs::write(self.p(abs), s).unwrap();
+            self
+        }
+        fn r(&self, abs: &str) -> String {
+            fs::read_to_string(self.p(abs)).unwrap_or_default()
+        }
+        fn curves(&self) -> &Self {
+            self.w(&format!("{CURVE}/name"), "asus_custom_fan_curve\n");
+            for ch in 1..=3 {
+                self.w(&format!("{CURVE}/pwm{ch}_enable"), "2\n");
+            }
+            self
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            set_sys_root("/");
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cfg(r: &Root) -> Config {
+        Config { state_path: r.p("/state/s.json").to_string_lossy().into(), ..Config::default() }
+    }
+
+    fn st() -> Mutex<PersistedState> {
+        Mutex::new(PersistedState::default())
+    }
+
+    #[test]
+    fn persisted_state_roundtrip() {
+        let r = Root::new();
+        let p = r.p("/a/b/state.json");
+        assert!(PersistedState::load(&p).last_aura_cmd.is_none());
+        let s = PersistedState { last_brightness_cmd: Some("aura brightness 1".into()), last_aura_cmd: Some("aura color ff0000".into()) };
+        s.save(&p);
+        let l = PersistedState::load(&p);
+        assert_eq!(l.last_brightness_cmd.as_deref(), Some("aura brightness 1"));
+        assert_eq!(l.last_aura_cmd.as_deref(), Some("aura color ff0000"));
+        r.w("/a/b/state.json", "{roto");
+        assert!(PersistedState::load(&p).last_brightness_cmd.is_none());
+    }
+
+    #[test]
+    fn group_lookup_reads_etc_group() {
+        let r = Root::new();
+        assert_eq!(lookup_group_gid("wheel"), None);
+        r.w("/etc/group", "root:x:0:\nwheel:x:10:alice\n");
+        assert_eq!(lookup_group_gid("wheel"), Some(10));
+        assert_eq!(lookup_group_gid("root"), Some(0));
+        assert_eq!(lookup_group_gid("nobody"), None);
+    }
+
+    #[test]
+    fn socket_permissions_set_group_and_mode() {
+        let r = Root::new();
+        let my_gid = fs::metadata(&r.0).unwrap().gid();
+        r.w("/etc/group", &format!("mine:x:{my_gid}:\n"));
+        r.w("/sock", "");
+        fs::set_permissions(r.p("/sock"), fs::Permissions::from_mode(0o644)).unwrap();
+        configure_socket_permissions(&r.p("/sock"), "mine");
+        let m = fs::metadata(r.p("/sock")).unwrap();
+        assert_eq!((m.mode() & 0o777, m.gid()), (0o660, my_gid));
+        fs::set_permissions(r.p("/sock"), fs::Permissions::from_mode(0o644)).unwrap();
+        configure_socket_permissions(&r.p("/sock"), "missing");
+        assert_eq!(fs::metadata(r.p("/sock")).unwrap().mode() & 0o777, 0o660);
+    }
+
+    #[test]
+    fn power_profile_follows_ac_state() {
+        let r = Root::new();
+        r.curves().w(PROFILE, "balanced\n");
+        let c = Config { ac_profile: Some(profile::PlatformProfile::Performance), bat_profile: Some(profile::PlatformProfile::Quiet), ..cfg(&r) };
+        let last = Mutex::new(None);
+        apply_power_profile(&c, None, &last);
+        assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("balanced\n".into(), None));
+        apply_power_profile(&c, Some(true), &last);
+        assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("performance\n".into(), Some(profile::PlatformProfile::Performance)));
+        assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "1\n");
+        apply_power_profile(&c, Some(false), &last);
+        assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("quiet\n".into(), Some(profile::PlatformProfile::Quiet)));
+        let none = Config { bat_profile: None, ..c.clone() };
+        apply_power_profile(&none, Some(false), &last);
+        assert_eq!(r.r(PROFILE), "quiet\n");
+        fs::remove_dir_all(r.p("/sys/firmware")).unwrap();
+        apply_power_profile(&c, Some(true), &last);
+        assert_eq!(*last.lock().unwrap(), Some(profile::PlatformProfile::Quiet));
+    }
+
+    #[test]
+    fn restore_applies_limit_curves_and_persisted_commands() {
+        let r = Root::new();
+        r.curves().w(LIMIT, "100\n").w(PROFILE, "balanced\n");
+        let br = AtomicU8::new(0);
+        restore_hardware_state(&Config { charge_limit: Some(70), ..cfg(&r) }, &st(), &br);
+        assert_eq!(r.r(LIMIT), "70\n");
+        assert_eq!(r.r(&format!("{CURVE}/pwm3_enable")), "1\n");
+        assert_eq!(br.load(Ordering::Relaxed), 0);
+        restore_hardware_state(&Config { charge_limit: Some(10), ..cfg(&r) }, &st(), &br);
+        assert_eq!(r.r(LIMIT), "70\n");
+
+        // Un comando persistido que el protocolo ejecuta con éxito fija el brillo con su 3er token (máx. 3).
+        let ok = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set 7".into()), last_aura_cmd: Some("profile set quiet".into()) });
+        restore_hardware_state(&Config { charge_limit: None, ..cfg(&r) }, &ok, &br);
+        assert_eq!(br.load(Ordering::Relaxed), 0, "profile set 7 falla: no toca el brillo");
+        let ok2 = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set performance".into()), last_aura_cmd: None });
+        restore_hardware_state(&cfg(&r), &ok2, &br);
+        assert_eq!(r.r(PROFILE), "performance\n");
+        assert_eq!(br.load(Ordering::Relaxed), 0, "tercer token no numérico");
+        let ok3 = Mutex::new(PersistedState { last_brightness_cmd: Some("battery limit 60".into()), last_aura_cmd: Some("profile set quiet".into()) });
+        restore_hardware_state(&cfg(&r), &ok3, &br);
+        assert_eq!((br.load(Ordering::Relaxed), r.r(LIMIT), r.r(PROFILE)), (3, "60\n".into(), "quiet\n".into()));
+    }
+
+    #[test]
+    fn cycle_profile_action_respects_firmware() {
+        let r = Root::new();
+        r.curves().w(PROFILE, "quiet\n");
+        let c = cfg(&r);
+        let br = AtomicU8::new(0);
+        let last = Mutex::new(Some(profile::PlatformProfile::Quiet));
+        run_action("cycle_profile", &c, &br, &last, &st());
+        assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("balanced\n".into(), Some(profile::PlatformProfile::Balanced)));
+        // El firmware ya cicló (sysfs != último conocido): solo sincroniza.
+        r.w(PROFILE, "quiet\n").w(&format!("{CURVE}/pwm1_enable"), "2\n");
+        run_action("cycle_profile", &c, &br, &last, &st());
+        assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("quiet\n".into(), Some(profile::PlatformProfile::Quiet)));
+        assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "1\n");
+        // Sin perfil previo conocido siempre cicla.
+        let unknown = Mutex::new(None);
+        run_action("cycle_profile", &c, &br, &unknown, &st());
+        assert_eq!((r.r(PROFILE), *unknown.lock().unwrap()), ("balanced\n".into(), Some(profile::PlatformProfile::Balanced)));
+        fs::remove_dir_all(r.p("/sys/firmware")).unwrap();
+        // Perfil ilegible tras uno conocido: lo trata como cambio de firmware y olvida el último.
+        run_action("cycle_profile", &c, &br, &unknown, &st());
+        assert_eq!(*unknown.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn brightness_and_noop_actions() {
+        let r = Root::new();
+        let c = cfg(&r);
+        let last = Mutex::new(None);
+        let s = st();
+        for (from, to) in [(0, 1), (2, 3), (3, 0)] {
+            let br = AtomicU8::new(from);
+            run_action("cycle_brightness", &c, &br, &last, &s);
+            assert_eq!(br.load(Ordering::Relaxed), to);
+        }
+        assert!(s.lock().unwrap().last_brightness_cmd.is_none(), "sin HID no se persiste");
+        let br = AtomicU8::new(1);
+        for a in ["", "none"] {
+            run_action(a, &c, &br, &last, &s);
+        }
+        assert_eq!(br.load(Ordering::Relaxed), 1);
+        assert!(!r.p("/state/s.json").exists());
+    }
+
+    #[test]
+    fn hotkey_listener_dispatches_m4_m5_presses_only() {
+        let r = Root::new();
+        let mut raw = Vec::new();
+        let mut ev = |t: u16, code: u16, v: i32| {
+            raw.extend_from_slice(&[0u8; 16]);
+            raw.extend_from_slice(&t.to_ne_bytes());
+            raw.extend_from_slice(&code.to_ne_bytes());
+            raw.extend_from_slice(&v.to_ne_bytes());
+        };
+        ev(EV_KEY, KEY_PROG4, 1); // M4
+        ev(EV_KEY, KEY_PROG4, 0);
+        ev(EV_KEY, KEY_PROG4, 0); // releases: con `value == 1` invertido sumarían de más
+        ev(EV_SYN, KEY_PROG4, 1);
+        ev(EV_KEY, 202, 2); // repeat M5
+        ev(EV_KEY, 202, 1); // M5
+        ev(EV_KEY, 30, 1);
+        r.w("/ev", "");
+        fs::write(r.p("/ev"), raw).unwrap();
+        let c = Config { m4_action: "cycle_brightness".into(), m5_action: "cycle_brightness".into(), ..cfg(&r) };
+        let br = AtomicU8::new(0);
+        let e = run_hotkey_listener(&r.p("/ev"), &c, &br, &Mutex::new(None), &st()).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(br.load(Ordering::Relaxed), 2);
+        assert!(run_hotkey_listener(&r.p("/nope"), &c, &br, &Mutex::new(None), &st()).is_err());
+    }
+
+    fn talk(line: &str, c: &Config, last: &Mutex<Option<profile::PlatformProfile>>, s: &Mutex<PersistedState>, br: &AtomicU8) -> String {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(line.as_bytes()).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        handle_client(server, c, last, s, br);
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut client, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn client_protocol_replies_and_side_effects() {
+        let r = Root::new();
+        r.curves().w(PROFILE, "balanced\n").w(LIMIT, "80\n");
+        let c = Config { charge_limit: Some(75), ..cfg(&r) };
+        let last = Mutex::new(None);
+        let s = st();
+        let br = AtomicU8::new(1);
+        assert_eq!(talk("restore\n", &c, &last, &s, &br), "OK\nEstado restaurado (batería, curvas y RGB)\n");
+        assert_eq!(r.r(LIMIT), "75\n");
+        assert_eq!(talk("profile set quiet\n", &c, &last, &s, &br), "OK\nPerfil aplicado: quiet\n");
+        assert_eq!(*last.lock().unwrap(), Some(profile::PlatformProfile::Quiet));
+        assert_eq!(talk("profile get\n", &c, &last, &s, &br), "OK\nquiet\n");
+        assert_eq!(talk("bogus\n", &c, &last, &s, &br), "ERR\nComando desconocido: 'bogus'\n");
+        assert!(talk("aura brightness 2\n", &c, &last, &s, &br).starts_with("ERR\n"));
+        assert!(talk("aura color ff0000\n", &c, &last, &s, &br).starts_with("ERR\n"));
+        assert_eq!(br.load(Ordering::Relaxed), 1);
+        assert!(s.lock().unwrap().last_aura_cmd.is_none());
+        assert_eq!(talk("battery limit 66\n", &c, &last, &s, &br), "OK\nLímite de carga ajustado a 66%\n");
+        assert_eq!(*last.lock().unwrap(), Some(profile::PlatformProfile::Quiet));
+        assert_eq!(talk("", &c, &last, &s, &br), "ERR\nComando vacío\n");
     }
 }

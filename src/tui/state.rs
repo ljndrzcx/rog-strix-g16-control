@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hid::aura::Rgb;
 use crate::protocol::DEFAULT_SOCKET;
-use crate::sysfs::{armoury, battery, fans, profile, BoardInfo};
+use crate::sysfs::{armoury, battery, fans, profile, sys_path, BoardInfo};
 
 pub const AURA_MODES: &[&str] = &["static", "breathe", "cycle", "wave", "pulse"];
 pub const AURA_SPEEDS: &[&str] = &["low", "med", "high"];
@@ -239,7 +239,7 @@ impl AppState {
     }
 
     pub fn refresh_telemetry(&mut self) {
-        self.daemon_online = Path::new(DEFAULT_SOCKET).exists();
+        self.daemon_online = sys_path(DEFAULT_SOCKET).exists();
         if let Ok(p) = profile::read_profile() {
             self.active_profile = p.as_str().to_string();
         }
@@ -454,7 +454,7 @@ impl AppState {
 }
 
 pub fn send_daemon_cmd(cmd: &str) -> Result<String, String> {
-    let mut stream = UnixStream::connect(DEFAULT_SOCKET)
+    let mut stream = UnixStream::connect(sys_path(DEFAULT_SOCKET))
         .map_err(|e| format!("Daemon no disponible ({e})"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -731,5 +731,157 @@ mod tests {
         });
         app.load_preset(2);
         assert_eq!(app.status_msg, "✓ RAN:aura lamparray abcdef 255");
+    }
+}
+
+#[cfg(test)]
+mod fs_tests {
+    use super::*;
+    use crate::sysfs::fake::FakeRoot;
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+
+    const ARM: &str = "/sys/class/firmware-attributes/asus-armoury/attributes";
+    const CURVE: &str = "/sys/class/hwmon/hwmon5";
+
+    #[test]
+    fn new_reads_hardware_limits_and_curve() {
+        let r = FakeRoot::new();
+        r.write(&format!("{ARM}/nv_tgp/current_value"), "100\n")
+            .write(&format!("{ARM}/nv_tgp/min_value"), "60\n")
+            .write(&format!("{ARM}/nv_tgp/max_value"), "125\n")
+            .write(&format!("{ARM}/ppt_pl1_spl/current_value"), "50\n")
+            .write(&format!("{ARM}/panel_overdrive/current_value"), "1\n")
+            .write(&format!("{ARM}/boot_sound/current_value"), "0\n")
+            .write(&format!("{ARM}/gpu_mux_mode/current_value"), "1\n")
+            .write("/sys/class/power_supply/BAT0/charge_control_end_threshold", "65\n")
+            .write(&format!("{CURVE}/name"), "asus_custom_fan_curve\n")
+            .write(&format!("{CURVE}/pwm1_enable"), "1\n");
+        for i in 1..=8 {
+            r.write(&format!("{CURVE}/pwm1_auto_point{i}_temp"), &format!("{}\n", 20 + i * 10))
+                .write(&format!("{CURVE}/pwm1_auto_point{i}_pwm"), &format!("{}\n", [0, 1, 2, 127, 128, 129, 254, 255][i - 1]));
+        }
+        let a = AppState::new();
+        let tgp = a.sliders.iter().find(|s| s.attr == "nv_tgp").unwrap();
+        assert_eq!((tgp.value, tgp.min, tgp.max), (100, 60, 125));
+        let pl1 = &a.sliders[0];
+        assert_eq!((pl1.value, pl1.min, pl1.max), (50, 30, 120));
+        assert!(a.panel_overdrive && !a.boot_sound && a.gpu_mux_hybrid);
+        assert_eq!(a.charge_limit, 65);
+        let pct: Vec<u8> = a.fan_points.iter().map(|p| p.1).collect();
+        assert_eq!(pct, [0, 0, 1, 50, 50, 51, 100, 100]);
+        assert_eq!(a.fan_points[7].0, 100);
+    }
+
+    #[test]
+    fn new_defaults_without_hardware() {
+        let _r = FakeRoot::new();
+        let a = AppState::new();
+        assert!(!a.panel_overdrive && !a.boot_sound && !a.gpu_mux_hybrid && !a.pending_reboot && !a.daemon_online);
+        assert_eq!(a.charge_limit, 80);
+        assert_eq!(a.active_profile, "balanced");
+        assert_eq!(a.fan_points[3], (65, 40));
+    }
+
+    #[test]
+    fn refresh_telemetry_maps_fans_by_label() {
+        let r = FakeRoot::new();
+        let mut a = AppState::new();
+        r.write("/sys/firmware/acpi/platform_profile", "quiet\n")
+            .write("/sys/class/power_supply/BAT0/capacity", "33\n")
+            .write("/sys/class/power_supply/ADP0/online", "1\n")
+            .write("/sys/class/hwmon/hwmon0/name", "k10temp\n")
+            .write("/sys/class/hwmon/hwmon0/temp1_input", "50000\n")
+            .write("/sys/class/hwmon/hwmon1/name", "asus\n")
+            .write("/sys/class/hwmon/hwmon1/fan1_input", "1\n")
+            .write("/sys/class/hwmon/hwmon1/fan1_label", "mid_fan\n")
+            .write("/sys/class/hwmon/hwmon1/fan2_input", "2\n")
+            .write("/sys/class/hwmon/hwmon1/fan2_label", "gpu_fan\n")
+            .write("/sys/class/hwmon/hwmon1/fan3_input", "3\n")
+            .write("/sys/class/hwmon/hwmon1/fan3_label", "cpu_fan\n")
+            .write(&format!("{ARM}/pending_reboot"), "1\n")
+            .write("/run/rog-g614d.sock", "");
+        a.fan_rpms = [Some(9), Some(9), Some(9)];
+        a.refresh_telemetry();
+        assert_eq!(a.active_profile, "quiet");
+        assert_eq!((a.bat_capacity, a.bat_ac, a.cpu_temp), (Some(33), Some(true), Some(50.0)));
+        assert_eq!(a.fan_rpms, [Some(3), Some(2), Some(1)]);
+        assert!(a.pending_reboot && a.daemon_online);
+        r.write("/sys/class/hwmon/hwmon1/fan1_label", "other\n");
+        a.refresh_telemetry();
+        assert_eq!(a.fan_rpms, [Some(3), Some(2), None]);
+    }
+
+    #[test]
+    fn send_daemon_cmd_speaks_the_protocol() {
+        let r = FakeRoot::new();
+        assert!(send_daemon_cmd("status").unwrap_err().starts_with("Daemon no disponible"));
+        r.mkdir("/run");
+        let sock = r.path("/run/rog-g614d.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let srv = thread::spawn(move || {
+            let mut got = Vec::new();
+            for reply in ["OK\nhecho\n", "ERR\nmal\n", "raro\n"] {
+                let (mut s, _) = l.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&s), &mut line).unwrap();
+                got.push(line);
+                s.write_all(reply.as_bytes()).unwrap();
+            }
+            got
+        });
+        assert_eq!(send_daemon_cmd("  profile get "), Ok("hecho".into()));
+        assert_eq!(send_daemon_cmd("x"), Err("mal".into()));
+        assert_eq!(send_daemon_cmd("y"), Ok("raro".into()));
+        assert_eq!(srv.join().unwrap(), ["profile get\n", "x\n", "y\n"]);
+    }
+
+    #[test]
+    fn presets_file_edge_cases() {
+        let r = FakeRoot::new();
+        let p = r.path("/cfg/sub/presets.json");
+        assert_eq!(load_presets(&p), [None, None, None]);
+        r.write("/cfg/sub/presets.json", "no json");
+        assert_eq!(load_presets(&p), [None, None, None]);
+        r.write("/cfg/sub/presets.json", r##"[null, {"kind":"aura","color":"#010203","mode":"static","speed":"med","zone":"all","leds":[]}]"##);
+        let l = load_presets(&p);
+        assert!(l[0].is_none() && l[2].is_none());
+        assert_eq!(l[1].as_ref().unwrap().color, "#010203");
+        let p2 = r.path("/nuevo/dir/presets.json");
+        save_presets(&l, &p2).unwrap();
+        assert_eq!(load_presets(&p2), l);
+        assert!(save_presets(&l, &r.path("/cfg/sub/presets.json/x")).is_err());
+    }
+
+    #[test]
+    fn load_preset_ignores_bad_fields_and_clamps_led_index() {
+        let _r = FakeRoot::new();
+        let mut a = AppState::new();
+        a.cmd_runner = |c| Ok(c.to_string());
+        a.global_rgb = [1, 2, 3];
+        a.led_rgb[0] = [4, 5, 6];
+        a.mode_idx = 2;
+        a.presets[0] = Some(RgbPreset {
+            kind: "aura".into(),
+            color: "nope".into(),
+            mode: "?".into(),
+            speed: "?".into(),
+            zone: "?".into(),
+            leds: vec!["#ffffff".into(); 7],
+        });
+        a.load_preset(5);
+        assert_eq!((a.global_rgb, a.led_rgb[0], a.mode_idx), ([1, 2, 3], [4, 5, 6], 2));
+        a.presets[0].as_mut().unwrap().leds = vec!["bad".into(), "#0a0b0c".into(), "#0a0b0c".into(), "#0a0b0c".into(),
+            "#0a0b0c".into(), "#0a0b0c".into(), "#0a0b0c".into(), "#0a0b0c".into()];
+        a.load_preset(0);
+        assert_eq!((a.led_rgb[0], a.led_rgb[7]), ([4, 5, 6], [10, 11, 12]));
+        a.aura_target = AuraTarget::Led(42);
+        assert_eq!(a.current_rgb(), a.led_rgb[7]);
+        *a.current_rgb_mut() = [7, 7, 7];
+        assert_eq!(a.led_rgb[7], [7, 7, 7]);
+        a.presets_path = std::path::PathBuf::from("/proc/no/escribible.json");
+        a.save_preset(9);
+        assert!(a.status_is_err && a.status_msg.starts_with("✗ Error guardando preset"));
+        assert!(a.presets[2].is_some());
     }
 }

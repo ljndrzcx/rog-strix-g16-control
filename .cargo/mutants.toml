@@ -1,0 +1,14 @@
+# Fuera del alcance de cargo-mutants: necesitan ioctl reales sobre /dev/uinput o
+# /dev/hidraw, una TTY interactiva, o solo imprimen a stdout / terminan el proceso.
+exclude_re = [
+    '\bmain\b',
+    "run_tui",
+    "run_copilot_remapper",
+    "VirtualKeyboard::",
+    "grab_device",
+    "HidRawHandle>?::(send_feature|get_feature)",
+    "run_keys_debug",
+    "run_probe",
+    "print_help",
+]
+timeout_multiplier = 3.0

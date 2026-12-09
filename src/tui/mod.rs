@@ -319,3 +319,334 @@ fn handle_fans_key(app: &mut AppState, key: KeyEvent) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sysfs::fake::FakeRoot;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record(cmd: &str) -> Result<String, String> {
+        SENT.with(|s| s.borrow_mut().push(cmd.to_string()));
+        Ok(cmd.to_string())
+    }
+
+    fn sent() -> Vec<String> {
+        SENT.with(|s| s.borrow_mut().drain(..).collect())
+    }
+
+    fn app() -> (FakeRoot, AppState) {
+        let r = FakeRoot::new();
+        let mut a = AppState::new();
+        a.cmd_runner = record;
+        a.presets_path = r.path("/presets.json");
+        sent();
+        (r, a)
+    }
+
+    fn key(a: &mut AppState, code: KeyCode) {
+        handle_key(a, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn shift(a: &mut AppState, code: KeyCode) {
+        handle_key(a, KeyEvent::new(code, KeyModifiers::SHIFT));
+    }
+
+    #[test]
+    fn global_shortcuts() {
+        let (_r, mut a) = app();
+        key(&mut a, KeyCode::Char('c'));
+        assert!(!a.should_quit);
+        handle_key(&mut a, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(a.should_quit);
+        for quit in [KeyCode::Char('q'), KeyCode::Esc] {
+            let (_r, mut b) = app();
+            key(&mut b, quit);
+            assert!(b.should_quit);
+        }
+        key(&mut a, KeyCode::Tab);
+        assert_eq!(a.tab, ActiveTab::Power);
+        key(&mut a, KeyCode::BackTab);
+        key(&mut a, KeyCode::BackTab);
+        assert_eq!(a.tab, ActiveTab::Fans);
+        for (f, t) in [(2, ActiveTab::Power), (3, ActiveTab::Fans), (1, ActiveTab::Aura)] {
+            key(&mut a, KeyCode::F(f));
+            assert_eq!(a.tab, t);
+        }
+        key(&mut a, KeyCode::F(4));
+        assert_eq!(a.tab, ActiveTab::Aura);
+        for (c, p) in [('1', "quiet"), ('2', "balanced"), ('3', "performance")] {
+            key(&mut a, KeyCode::Char(c));
+            assert_eq!(sent(), [format!("profile set {p}")]);
+        }
+        assert_eq!(a.tab, ActiveTab::Aura);
+    }
+
+    #[test]
+    fn aura_navigation_wraps() {
+        let (_r, mut a) = app();
+        key(&mut a, KeyCode::Up);
+        assert_eq!(a.aura_row, 9);
+        key(&mut a, KeyCode::Char('j'));
+        assert_eq!(a.aura_row, 0);
+        key(&mut a, KeyCode::Down);
+        assert_eq!(a.aura_row, 1);
+        key(&mut a, KeyCode::Char('k'));
+        assert_eq!(a.aura_row, 0);
+        key(&mut a, KeyCode::Char('x'));
+        assert_eq!(a.aura_row, 0);
+        assert!(sent().is_empty());
+    }
+
+    #[test]
+    fn aura_brightness_and_target_rows() {
+        let (_r, mut a) = app();
+        a.kbd_brightness = 2;
+        key(&mut a, KeyCode::Right);
+        assert_eq!((a.kbd_brightness, sent()), (3, vec!["aura brightness 3".to_string()]));
+        key(&mut a, KeyCode::Right);
+        assert_eq!((a.kbd_brightness, sent().len()), (3, 0));
+        for _ in 0..3 {
+            key(&mut a, KeyCode::Char('h'));
+        }
+        assert_eq!(a.kbd_brightness, 0);
+        key(&mut a, KeyCode::Left);
+        assert_eq!((a.kbd_brightness, sent().len()), (0, 3));
+
+        a.aura_row = 1;
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.aura_target, AuraTarget::Led(7));
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.aura_target, AuraTarget::Global);
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.aura_target, AuraTarget::Led(0));
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.aura_target, AuraTarget::Led(1));
+        key(&mut a, KeyCode::Left);
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.aura_target, AuraTarget::Global);
+    }
+
+    #[test]
+    fn aura_color_channels_step_and_clamp() {
+        let (_r, mut a) = app();
+        a.global_rgb = [10, 250, 3];
+        a.aura_row = 2;
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.global_rgb[0], 15);
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.global_rgb[0], 30);
+        shift(&mut a, KeyCode::Left);
+        assert_eq!(a.global_rgb[0], 15);
+        a.aura_row = 3;
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.global_rgb[1], 255);
+        a.aura_row = 4;
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.global_rgb[2], 0);
+        assert_eq!(a.pending_rgb_cmd.as_deref(), Some(a.aura_cmd().as_str()));
+        a.aura_target = AuraTarget::Led(3);
+        a.led_rgb[3] = [0, 0, 0];
+        a.aura_row = 3;
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.led_rgb[3], [0, 5, 0]);
+        assert_eq!(a.last_rgb_kind, "leds8");
+    }
+
+    #[test]
+    fn aura_mode_speed_zone_quick_and_slot_rows() {
+        let (_r, mut a) = app();
+        a.aura_target = AuraTarget::Led(2);
+        for (row, get) in [(5, 0usize), (6, 1), (7, 2)] {
+            a.aura_row = row;
+            let before = [a.mode_idx, a.speed_idx, a.zone_idx][get];
+            key(&mut a, KeyCode::Left);
+            let n = [AURA_MODES.len(), AURA_SPEEDS.len(), AURA_ZONES.len()][get];
+            assert_eq!([a.mode_idx, a.speed_idx, a.zone_idx][get], (before + n - 1) % n, "fila {row}");
+            assert_eq!(a.aura_target, AuraTarget::Global);
+            key(&mut a, KeyCode::Right);
+            assert_eq!([a.mode_idx, a.speed_idx, a.zone_idx][get], before);
+            assert!(a.pending_rgb_cmd.take().is_some());
+            a.aura_target = AuraTarget::Led(2);
+        }
+        a.aura_row = 8;
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.quick_color_idx, QUICK_COLORS.len() - 1);
+        key(&mut a, KeyCode::Right);
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.quick_color_idx, 1);
+        a.aura_row = 9;
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.preset_slot_idx, 2);
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.preset_slot_idx, 0);
+        assert!(sent().is_empty());
+    }
+
+    #[test]
+    fn aura_action_keys() {
+        let (r, mut a) = app();
+        a.global_rgb = [0xab, 0x01, 0x02];
+        a.aura_row = 3;
+        key(&mut a, KeyCode::Char('l'));
+        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec!["aura lamparray ab0102 255".to_string()], "lamparray"));
+        assert_eq!(a.global_rgb, [0xab, 0x01, 0x02]);
+        key(&mut a, KeyCode::Char('m'));
+        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.leds_cmd()], "leds8"));
+
+        a.aura_row = 0;
+        a.aura_target = AuraTarget::Global;
+        key(&mut a, KeyCode::Enter);
+        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.aura_cmd()], "aura"));
+        a.aura_target = AuraTarget::Led(1);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.leds_cmd()], "leds8"));
+
+        a.aura_row = 8;
+        a.quick_color_idx = 2;
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.led_rgb[1], QUICK_COLORS[2].1);
+        assert_eq!(a.pending_rgb_cmd.as_deref(), Some(a.leds_cmd().as_str()));
+
+        a.preset_slot_idx = 1;
+        key(&mut a, KeyCode::Char('s'));
+        assert!(a.presets[1].is_some() && r.path("/presets.json").exists());
+        a.presets[1].as_mut().unwrap().kind = "lamparray".into();
+        a.aura_row = 9;
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(sent(), ["aura lamparray ab0102 255"]);
+    }
+
+    #[test]
+    fn power_tab_keys() {
+        let (_r, mut a) = app();
+        a.tab = ActiveTab::Power;
+        key(&mut a, KeyCode::Up);
+        assert_eq!(a.power_row, 8);
+        key(&mut a, KeyCode::Down);
+        assert_eq!(a.power_row, 0);
+        key(&mut a, KeyCode::Char('j'));
+        key(&mut a, KeyCode::Char('k'));
+        assert_eq!(a.power_row, 0);
+
+        a.charge_limit = 80;
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.charge_limit, 85);
+        for _ in 0..5 {
+            key(&mut a, KeyCode::Right);
+        }
+        assert_eq!(a.charge_limit, 100);
+        a.charge_limit = 42;
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.charge_limit, 40);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(sent(), ["battery limit 40"]);
+
+        a.power_row = 1;
+        let s0 = a.sliders[0].clone();
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.sliders[0].value, (s0.value - s0.step).clamp(s0.min, s0.max));
+        a.sliders[0].value = a.sliders[0].max;
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.sliders[0].value, s0.max);
+        a.power_row = 5;
+        a.sliders[4].value = a.sliders[4].min;
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.sliders[4].value, a.sliders[4].min);
+        key(&mut a, KeyCode::Char(' '));
+        assert_eq!(sent(), [format!("power set {} {}", a.sliders[4].attr, a.sliders[4].min)]);
+
+        a.power_row = 6;
+        a.panel_overdrive = false;
+        key(&mut a, KeyCode::Left);
+        assert!(!a.panel_overdrive);
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(sent(), ["power set panel_overdrive 1", "power set panel_overdrive 0"]);
+        a.power_row = 7;
+        a.boot_sound = true;
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(sent(), ["power set boot_sound 0", "power set boot_sound 1"]);
+
+        a.power_row = 8;
+        a.gpu_mux_hybrid = false;
+        key(&mut a, KeyCode::Right);
+        assert!(a.gpu_mux_hybrid);
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Left);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(sent(), ["mux set hybrid", "mux set dedicated"]);
+
+        key(&mut a, KeyCode::Char('a'));
+        assert_eq!(sent().len(), a.sliders.len());
+        key(&mut a, KeyCode::Char('z'));
+        assert!(sent().is_empty());
+    }
+
+    #[test]
+    fn fans_tab_keys() {
+        let (_r, mut a) = app();
+        a.tab = ActiveTab::Fans;
+        a.fan_points = [(30, 0), (45, 10), (55, 25), (65, 40), (75, 60), (82, 75), (88, 98), (93, 100)];
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.fan_point_idx, 7);
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.fan_point_idx, 0);
+        key(&mut a, KeyCode::Right);
+        assert_eq!(a.fan_point_idx, 1);
+        a.fan_point_idx = 4;
+        key(&mut a, KeyCode::Left);
+        assert_eq!(a.fan_point_idx, 3);
+        a.fan_point_idx = 1;
+
+        key(&mut a, KeyCode::Up);
+        assert_eq!(a.fan_points[1].1, 15);
+        key(&mut a, KeyCode::Down);
+        key(&mut a, KeyCode::Down);
+        key(&mut a, KeyCode::Down);
+        assert_eq!(a.fan_points[1].1, 0);
+        a.fan_point_idx = 6;
+        key(&mut a, KeyCode::Up);
+        assert_eq!(a.fan_points[6].1, 100);
+
+        a.fan_point_idx = 1;
+        a.fan_points[1].0 = 31;
+        key(&mut a, KeyCode::Char('['));
+        assert_eq!(a.fan_points[1].0, 30);
+        key(&mut a, KeyCode::Char('['));
+        assert_eq!(a.fan_points[1].0, 30);
+        a.fan_points[1].0 = 54;
+        key(&mut a, KeyCode::Char(']'));
+        assert_eq!(a.fan_points[1].0, 55);
+        key(&mut a, KeyCode::Char(']'));
+        assert_eq!(a.fan_points[1].0, 55);
+        a.fan_point_idx = 0;
+        a.fan_points[0].0 = 21;
+        key(&mut a, KeyCode::Char('['));
+        key(&mut a, KeyCode::Char('['));
+        assert_eq!(a.fan_points[0].0, 20);
+        a.fan_point_idx = 7;
+        a.fan_points[7].0 = 99;
+        key(&mut a, KeyCode::Char(']'));
+        key(&mut a, KeyCode::Char(']'));
+        assert_eq!(a.fan_points[7].0, 100);
+
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(sent(), [format!("fan set cpu {}", a.fan_curve_spec())]);
+        key(&mut a, KeyCode::Char('f'));
+        assert_eq!(a.fan_channel_idx, 1);
+        assert_eq!(a.fan_points[0], (30, 0), "recarga la curva (fallback sin hwmon)");
+        key(&mut a, KeyCode::Char('f'));
+        key(&mut a, KeyCode::Char('f'));
+        assert_eq!(a.fan_channel_idx, 0);
+        key(&mut a, KeyCode::Char('r'));
+        assert_eq!(sent(), ["fan auto"]);
+        key(&mut a, KeyCode::Char('x'));
+        assert!(sent().is_empty());
+    }
+}

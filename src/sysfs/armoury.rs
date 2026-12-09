@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{read_trimmed, write_value};
+use super::{read_trimmed, sys_path, write_value};
 
 const ARMOURY_ROOT: &str = "/sys/class/firmware-attributes/asus-armoury/attributes";
 
@@ -16,11 +16,11 @@ pub struct ArmouryAttr {
 }
 
 pub fn attr_dir(name: &str) -> PathBuf {
-    Path::new(ARMOURY_ROOT).join(name)
+    sys_path(ARMOURY_ROOT).join(name)
 }
 
 pub fn read_attr(name: &str) -> io::Result<ArmouryAttr> {
-    read_attr_from(Path::new(ARMOURY_ROOT), name)
+    read_attr_from(&sys_path(ARMOURY_ROOT), name)
 }
 
 pub fn read_attr_from(root: &Path, name: &str) -> io::Result<ArmouryAttr> {
@@ -96,7 +96,7 @@ pub fn write_attr(name: &str, value: i32) -> io::Result<()> {
 }
 
 pub fn pending_reboot() -> bool {
-    read_trimmed(Path::new(ARMOURY_ROOT).join("pending_reboot"))
+    read_trimmed(sys_path(ARMOURY_ROOT).join("pending_reboot"))
         .map(|s| s == "1")
         .unwrap_or(false)
 }
@@ -166,5 +166,73 @@ mod tests {
         };
         assert!(validate_attr_value(&mux, 1).is_ok());
         assert!(validate_attr_value(&mux, 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod fs_tests {
+    use super::*;
+    use crate::sysfs::fake::FakeRoot;
+
+    fn attr(r: &FakeRoot, name: &str, files: &[(&str, &str)]) {
+        for (f, v) in files {
+            r.write(&format!("{ARMOURY_ROOT}/{name}/{f}"), v);
+        }
+    }
+
+    #[test]
+    fn read_attr_parses_bounds_and_possible_values() {
+        let r = FakeRoot::new();
+        attr(&r, "nv_tgp", &[("current_value", "100\n"), ("min_value", "65\n"), ("max_value", "115\n")]);
+        attr(&r, "gpu_mux_mode", &[("current_value", "1\n"), ("possible_values", "0;1\n")]);
+        attr(&r, "boot_sound", &[("current_value", "0\n"), ("possible_values", "x;\n"), ("min_value", "?")]);
+        let a = read_attr("nv_tgp").unwrap();
+        assert_eq!((a.name.as_str(), a.current, a.min, a.max, a.possible), ("nv_tgp", 100, Some(65), Some(115), None));
+        assert_eq!(read_attr("gpu_mux_mode").unwrap().possible, Some(vec![0, 1]));
+        let b = read_attr("boot_sound").unwrap();
+        assert_eq!((b.min, b.possible), (None, None));
+        attr(&r, "bad", &[("current_value", "x\n")]);
+        assert_eq!(read_attr("bad").unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read_attr("missing").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(attr_dir("nv_tgp"), r.path(&format!("{ARMOURY_ROOT}/nv_tgp")));
+    }
+
+    #[test]
+    fn validate_messages_name_the_limit() {
+        let a = ArmouryAttr { name: "x".into(), current: 0, min: Some(10), max: Some(20), possible: Some(vec![10, 15, 20, 25]) };
+        assert!(validate_attr_value(&a, 10).is_ok());
+        assert!(validate_attr_value(&a, 20).is_ok());
+        assert!(validate_attr_value(&a, 12).unwrap_err().contains("no permitido"));
+        assert!(validate_attr_value(&a, 25).unwrap_err().contains("mayor que el máximo permitido (20)"));
+        let lo = ArmouryAttr { possible: None, ..a.clone() };
+        assert!(validate_attr_value(&lo, 9).unwrap_err().contains("menor que el mínimo permitido (10)"));
+        let open = ArmouryAttr { min: None, max: None, possible: None, ..a };
+        assert!(validate_attr_value(&open, i32::MIN).is_ok());
+    }
+
+    #[test]
+    fn write_attr_validates_before_writing() {
+        let r = FakeRoot::new();
+        attr(&r, "nv_tgp", &[("current_value", "100\n"), ("min_value", "65\n"), ("max_value", "115\n")]);
+        write_attr("nv_tgp", 90).unwrap();
+        assert_eq!(r.read(&format!("{ARMOURY_ROOT}/nv_tgp/current_value")), "90\n");
+        let e = write_attr("nv_tgp", 200).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(r.read(&format!("{ARMOURY_ROOT}/nv_tgp/current_value")), "90\n");
+        assert!(write_attr("../nv_tgp", 90).is_err());
+    }
+
+    #[test]
+    fn pending_reboot_and_known_attrs() {
+        let r = FakeRoot::new();
+        assert!(!pending_reboot());
+        r.write(&format!("{ARMOURY_ROOT}/pending_reboot"), "0\n");
+        assert!(!pending_reboot());
+        r.write(&format!("{ARMOURY_ROOT}/pending_reboot"), "1\n");
+        assert!(pending_reboot());
+        attr(&r, "nv_tgp", &[("current_value", "100\n")]);
+        attr(&r, "ppt_pl1_spl", &[("current_value", "80\n")]);
+        let names: Vec<_> = read_all_known().into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["ppt_pl1_spl", "nv_tgp"]);
     }
 }

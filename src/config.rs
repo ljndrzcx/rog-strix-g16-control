@@ -154,3 +154,77 @@ mod tests {
         assert_eq!(c.charge_limit, Some(70));
     }
 }
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+
+    fn load(body: &str) -> Config {
+        let p = std::env::temp_dir().join(format!("rog_cfg_load_{}_{}.toml", std::process::id(), body.len()));
+        fs::write(&p, body).unwrap();
+        let c = Config::load(&p);
+        let _ = fs::remove_file(&p);
+        c
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let c = Config::load("/nonexistent/rog.toml");
+        let d = Config::default();
+        assert_eq!(c.socket_path, "/run/rog-g614d.sock");
+        assert_eq!(c.socket_group, "wheel");
+        assert_eq!(c.state_path, "/var/lib/rog-g614/state.json");
+        assert_eq!((c.ac_profile, c.bat_profile), (Some(PlatformProfile::Performance), Some(PlatformProfile::Quiet)));
+        assert_eq!(c.charge_limit, Some(80));
+        assert!(c.remap_copilot_to_rctrl);
+        assert_eq!((c.m4_keycodes, c.m5_keycodes), (vec![203, 186], vec![202, 148]));
+        assert_eq!((c.m4_action.as_str(), c.m5_action.as_str()), ("cycle_profile", "cycle_brightness"));
+        assert_eq!((c.initial_aura_color, c.initial_aura_mode.as_str(), c.initial_kbd_brightness), (None, "static", None));
+        assert_eq!(d.socket_path, c.socket_path);
+    }
+
+    #[test]
+    fn every_key_is_parsed() {
+        let c = load(concat!(
+            "socket_path = \"/tmp/s.sock\"\n",
+            "socket_group = \"users\"\n",
+            "state_path = '/tmp/st.json'\n",
+            "ac_profile = \"balanced\"\n",
+            "bat_profile = \"nope\"\n",
+            "charge_limit = 61\n",
+            "remap_copilot_to_rctrl = false\n",
+            "m4_keycodes = [1, 2]\n",
+            "m5_keycodes = [3]\n",
+            "m4_action = \"none\"\n",
+            "m5_action = \"cycle_profile\"\n",
+            "initial_aura_color = \"\"\n",
+            "initial_aura_mode = \"wave\"\n",
+            "initial_kbd_brightness = 3\n",
+            "sin_igual\n",
+            "otra = 1\n",
+        ));
+        assert_eq!((c.socket_path.as_str(), c.socket_group.as_str(), c.state_path.as_str()), ("/tmp/s.sock", "users", "/tmp/st.json"));
+        assert_eq!((c.ac_profile, c.bat_profile), (Some(PlatformProfile::Balanced), None));
+        assert_eq!(c.charge_limit, Some(61));
+        assert!(!c.remap_copilot_to_rctrl);
+        assert_eq!((c.m4_keycodes, c.m5_keycodes), (vec![1, 2], vec![3]));
+        assert_eq!((c.m4_action.as_str(), c.m5_action.as_str()), ("none", "cycle_profile"));
+        assert_eq!(c.initial_aura_color, None);
+        assert_eq!(c.initial_aura_mode, "wave");
+        assert_eq!(c.initial_kbd_brightness, Some(3));
+        assert!(load("remap_copilot_to_rctrl = true\n").remap_copilot_to_rctrl);
+        assert!(!load("remap_copilot_to_rctrl = yes\n").remap_copilot_to_rctrl);
+        assert_eq!(load("charge_limit = x\n").charge_limit, None);
+    }
+
+    #[test]
+    fn value_edge_cases() {
+        assert_eq!(parse_value(r#""sin cierre"#), "sin cierre");
+        assert_eq!(parse_value(r#""barra final \"#), "barra final ");
+        assert_eq!(parse_value("'sin cierre"), "sin cierre");
+        assert_eq!(parse_value("  "), "");
+        assert_eq!(parse_value(r#""a" resto"#), "a");
+        assert_eq!(parse_u16_list("[1, x, 70000, 3]"), vec![1, 3]);
+        assert!(parse_u16_list("[]").is_empty());
+    }
+}

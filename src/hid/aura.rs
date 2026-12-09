@@ -1,6 +1,6 @@
 use std::io;
 
-use super::raw::{discover_asus_hid, AsusHidRole, HidRawHandle};
+use super::raw::{discover_asus_hid, open_role, AsusHidRole, FeatureIo, HidRawHandle};
 
 pub const REPORT_LEN: usize = 64;
 
@@ -200,18 +200,17 @@ pub struct LampLedInfo {
 /// Consulta `LampAttributesRequestReport` (0x02) + `LampAttributesResponseReport` (0x03)
 /// para inspeccionar posición física (mm) y propósito de cada LED.
 pub fn probe_lamparray_leds(count: u16) -> io::Result<Vec<LampLedInfo>> {
-    let dev = discover_asus_hid()
-        .into_iter()
-        .find(|d| d.role == AsusHidRole::LampArray)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Interfaz LampArray (0b05:19b6) no encontrada"))?;
-    let handle = HidRawHandle::open(&dev.hidraw_path)?;
+    lamparray_leds(&open_role(AsusHidRole::LampArray)?, count)
+}
+
+fn lamparray_leds(dev: &dyn FeatureIo, count: u16) -> io::Result<Vec<LampLedInfo>> {
     let mut out = Vec::new();
     for id in 0..count.min(32) {
         let id_b = id.to_le_bytes();
-        handle.send_feature(&[0x02, id_b[0], id_b[1]])?;
+        dev.send_feature(&[0x02, id_b[0], id_b[1]])?;
         // Report 0x03: 1(ID) + 2(LampId) + 5*4(X,Y,Z,Latency,Purpose) + 6*1(counts/flags) = 29 bytes
         let mut resp = [0u8; 29];
-        let n = handle.get_feature(0x03, &mut resp)?;
+        let n = dev.get_feature(0x03, &mut resp)?;
         if n >= 23 {
             let x = u32::from_le_bytes([resp[3], resp[4], resp[5], resp[6]]);
             let y = u32::from_le_bytes([resp[7], resp[8], resp[9], resp[10]]);
@@ -234,14 +233,12 @@ pub fn set_lamparray_multi(entries: &[(u16, Rgb, u8)]) -> io::Result<usize> {
     if entries.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Sin LEDs para actualizar"));
     }
-    let dev = discover_asus_hid()
-        .into_iter()
-        .find(|d| d.role == AsusHidRole::LampArray)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Interfaz LampArray (0b05:19b6) no encontrada"))?;
-    let handle = HidRawHandle::open(&dev.hidraw_path)?;
-    handle.send_feature(&build_lamparray_control(false))?;
-    let pkt = build_lamparray_multi_update(entries);
-    handle.send_feature(&pkt)?;
+    lamparray_multi(&open_role(AsusHidRole::LampArray)?, entries)
+}
+
+fn lamparray_multi(dev: &dyn FeatureIo, entries: &[(u16, Rgb, u8)]) -> io::Result<usize> {
+    dev.send_feature(&build_lamparray_control(false))?;
+    dev.send_feature(&build_lamparray_multi_update(entries))?;
     Ok(entries.len().min(8))
 }
 
@@ -253,14 +250,13 @@ pub struct LampArrayInfo {
 
 /// Lee `LampArrayAttributesReport` (Report ID `0x01`) en la interfaz `0002`.
 pub fn probe_lamparray() -> io::Result<LampArrayInfo> {
-    let dev = discover_asus_hid()
-        .into_iter()
-        .find(|d| d.role == AsusHidRole::LampArray)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Interfaz LampArray (0b05:19b6) no encontrada"))?;
-    let handle = HidRawHandle::open(&dev.hidraw_path)?;
+    lamparray_info(&open_role(AsusHidRole::LampArray)?)
+}
+
+fn lamparray_info(dev: &dyn FeatureIo) -> io::Result<LampArrayInfo> {
     // Report ID 0x01: 1 byte ID + 2 bytes LampCount + 5*4 bytes atributos = 23 bytes
     let mut buf = [0u8; 23];
-    let n = handle.get_feature(0x01, &mut buf)?;
+    let n = dev.get_feature(0x01, &mut buf)?;
     let lamp_count = if n >= 3 {
         u16::from_le_bytes([buf[1], buf[2]])
     } else {
@@ -273,28 +269,27 @@ pub fn probe_lamparray() -> io::Result<LampArrayInfo> {
 }
 
 /// Cambia el modo autónomo de LampArray (`true` = modo Aura `0x5d`, `false` = modo LampArray host).
+/// Sin interfaz LampArray no hay nada que liberar: devuelve Ok.
 pub fn set_lamparray_autonomous(autonomous: bool) -> io::Result<()> {
     if let Some(dev) = discover_asus_hid()
         .into_iter()
         .find(|d| d.role == AsusHidRole::LampArray)
     {
-        let handle = HidRawHandle::open(&dev.hidraw_path)?;
-        let pkt = build_lamparray_control(autonomous);
-        handle.send_feature(&pkt)?;
+        HidRawHandle::open(&dev.hidraw_path)?.send_feature(&build_lamparray_control(autonomous))?;
     }
     Ok(())
 }
 
 /// Aplica brillo de teclado (0..=3) directamente vía Report ID `0x5a` (sin depender de `asus::kbd_backlight`).
 pub fn set_kbd_brightness(level: u8) -> io::Result<()> {
-    let dev = discover_asus_hid()
-        .into_iter()
-        .find(|d| d.role == AsusHidRole::AuraNKey)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Interfaz Aura N-KEY (0b05:19b6) no encontrada"))?;
-    let handle = HidRawHandle::open(&dev.hidraw_path)?;
+    let dev = open_role(AsusHidRole::AuraNKey)?;
     let _ = set_lamparray_autonomous(true);
-    let _ = handle.send_feature(&build_init_5a_packet());
-    handle.send_feature(&build_brightness_packet(level))?;
+    kbd_brightness(&dev, level)
+}
+
+fn kbd_brightness(dev: &dyn FeatureIo, level: u8) -> io::Result<()> {
+    let _ = dev.send_feature(&build_init_5a_packet());
+    dev.send_feature(&build_brightness_packet(level))?;
     Ok(())
 }
 
@@ -306,39 +301,31 @@ pub fn set_aura_effect(
     c2: Rgb,
     speed: AuraSpeed,
 ) -> io::Result<()> {
-    let dev = discover_asus_hid()
-        .into_iter()
-        .find(|d| d.role == AsusHidRole::AuraNKey)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Interfaz Aura N-KEY (0b05:19b6) no encontrada"))?;
+    let dev = open_role(AsusHidRole::AuraNKey)?;
     let _ = set_lamparray_autonomous(true);
-    let handle = HidRawHandle::open(&dev.hidraw_path)?;
-    let _ = handle.send_feature(&build_init_5a_packet());
-    handle.send_feature(&build_aura_mode_packet(zone, mode, c1, c2, speed))?;
-    handle.send_feature(&build_aura_set_packet())?;
-    handle.send_feature(&build_aura_apply_packet())?;
+    aura_effect(&dev, &build_aura_mode_packet(zone, mode, c1, c2, speed))
+}
+
+fn aura_effect(dev: &dyn FeatureIo, mode_pkt: &[u8; REPORT_LEN]) -> io::Result<()> {
+    let _ = dev.send_feature(&build_init_5a_packet());
+    dev.send_feature(mode_pkt)?;
+    dev.send_feature(&build_aura_set_packet())?;
+    dev.send_feature(&build_aura_apply_packet())?;
     Ok(())
 }
 
 /// Alternativa directa por HID LampArray (`0x59`): pinta todos los LEDs físicos a un color sólido.
 pub fn set_lamparray_solid(color: Rgb, intensity: u8) -> io::Result<u16> {
-    let dev = discover_asus_hid()
-        .into_iter()
-        .find(|d| d.role == AsusHidRole::LampArray)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Interfaz LampArray (0b05:19b6) no encontrada"))?;
-    let handle = HidRawHandle::open(&dev.hidraw_path)?;
-    let mut buf = [0u8; 23];
-    let n = handle.get_feature(0x01, &mut buf)?;
-    let lamp_count = if n >= 3 {
-        u16::from_le_bytes([buf[1], buf[2]])
-    } else {
-        0
-    };
+    lamparray_solid(&open_role(AsusHidRole::LampArray)?, color, intensity)
+}
+
+fn lamparray_solid(dev: &dyn FeatureIo, color: Rgb, intensity: u8) -> io::Result<u16> {
+    let lamp_count = lamparray_info(dev)?.lamp_count;
     if lamp_count == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "LampArray reportó 0 LEDs"));
     }
-    handle.send_feature(&build_lamparray_control(false))?;
-    let pkt = build_lamparray_range_update(0, lamp_count - 1, color, intensity);
-    handle.send_feature(&pkt)?;
+    dev.send_feature(&build_lamparray_control(false))?;
+    dev.send_feature(&build_lamparray_range_update(0, lamp_count - 1, color, intensity))?;
     Ok(lamp_count)
 }
 
@@ -367,5 +354,186 @@ mod tests {
         let multi = build_lamparray_multi_update(&[(0, c, 0xff), (4, Rgb { r: 0, g: 255, b: 128 }, 0xff)]);
         assert_eq!(&multi[0..7], &[0x04, 2, 0x01, 0, 0, 4, 0]);
         assert_eq!(&multi[19..27], &[0xff, 0x22, 0x88, 0xff, 0, 255, 128, 0xff]);
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    use crate::hid::raw::tests::{hid, AURA_DESC, LAMP_DESC};
+    use crate::sysfs::fake::FakeRoot;
+    use std::cell::RefCell;
+
+    /// Dispositivo HID que registra lo enviado y responde get_feature con bytes fijos.
+    #[derive(Default)]
+    struct FakeDev {
+        sent: RefCell<Vec<Vec<u8>>>,
+        calls: std::cell::Cell<usize>,
+        reply: Vec<u8>,
+        fail_send_at: Option<usize>,
+    }
+
+    impl FeatureIo for FakeDev {
+        fn send_feature(&self, r: &[u8]) -> io::Result<usize> {
+            let call = self.calls.replace(self.calls.get() + 1);
+            if self.fail_send_at == Some(call) {
+                return Err(io::Error::other("send"));
+            }
+            self.sent.borrow_mut().push(r.to_vec());
+            Ok(r.len())
+        }
+        fn get_feature(&self, id: u8, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.reply.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.reply[..n]);
+            buf[0] = id;
+            Ok(n)
+        }
+    }
+
+    fn dev(reply: &[u8]) -> FakeDev {
+        FakeDev { reply: reply.to_vec(), ..Default::default() }
+    }
+
+    #[test]
+    fn enums_parse_aliases() {
+        for (s, m) in [("static", AuraMode::Static), ("Breathe", AuraMode::Breathe), ("rainbow", AuraMode::RainbowCycle),
+            ("rainbow-cycle", AuraMode::RainbowCycle), ("cycle", AuraMode::RainbowCycle), ("wave", AuraMode::RainbowWave),
+            ("rainbow-wave", AuraMode::RainbowWave), (" pulse ", AuraMode::Pulse)] {
+            assert_eq!(AuraMode::from_str(s), Some(m), "{s}");
+        }
+        assert_eq!(AuraMode::from_str("strobe"), None);
+        for (s, v) in [("low", AuraSpeed::Low), ("slow", AuraSpeed::Low), ("med", AuraSpeed::Med), ("medium", AuraSpeed::Med),
+            ("normal", AuraSpeed::Med), ("HIGH", AuraSpeed::High), ("fast", AuraSpeed::High)] {
+            assert_eq!(AuraSpeed::from_str(s), Some(v), "{s}");
+        }
+        assert_eq!(AuraSpeed::from_str("x"), None);
+        for (s, z) in [("all", AuraZone::All), ("key1", AuraZone::Key1), ("1", AuraZone::Key1), ("key2", AuraZone::Key2),
+            ("2", AuraZone::Key2), ("key3", AuraZone::Key3), ("3", AuraZone::Key3), ("key4", AuraZone::Key4),
+            ("4", AuraZone::Key4), ("Lightbar", AuraZone::Lightbar), ("bar", AuraZone::Lightbar)] {
+            assert_eq!(AuraZone::from_str(s), Some(z), "{s}");
+        }
+        assert_eq!(AuraZone::from_str("5"), None);
+    }
+
+    #[test]
+    fn packet_builders_exact_bytes() {
+        let init = build_init_5a_packet();
+        assert_eq!(&init[..15], b"ZASUS Tech.Inc.");
+        assert!(init[15..].iter().all(|&b| b == 0));
+        assert_eq!(build_brightness_packet(2)[4], 2);
+        assert_eq!(build_brightness_packet(3)[4], 3);
+        let c1 = Rgb { r: 1, g: 2, b: 3 };
+        let c2 = Rgb { r: 4, g: 5, b: 6 };
+        let m = build_aura_mode_packet(AuraZone::Lightbar, AuraMode::Pulse, c1, c2, AuraSpeed::High);
+        assert_eq!(&m[..13], &[0x5d, 0xb3, 0x05, 0x0a, 1, 2, 3, 0xf5, 0, 0, 4, 5, 6]);
+        assert!(m[13..].iter().all(|&b| b == 0));
+        assert_eq!(&build_aura_set_packet()[..3], &[0x5d, 0xb5, 0]);
+        assert_eq!(&build_aura_apply_packet()[..3], &[0x5d, 0xb4, 0]);
+        assert_eq!(build_lamparray_control(true), [0x06, 0x01]);
+        assert_eq!(build_lamparray_control(false), [0x06, 0x00]);
+        assert_eq!(build_lamparray_range_update(0x0102, 0x0304, c1, 9), [0x05, 0x01, 2, 1, 4, 3, 1, 2, 3, 9]);
+        let nine: Vec<_> = (0..9u16).map(|i| (i + 0x100, c1, i as u8)).collect();
+        let p = build_lamparray_multi_update(&nine);
+        assert_eq!(p[1], 8);
+        assert_eq!(&p[3..5], &[0x00, 0x01]);
+        assert_eq!(&p[17..19], &[0x07, 0x01]);
+        assert_eq!(&p[47..51], &[1, 2, 3, 7]);
+    }
+
+    #[test]
+    fn lamparray_info_parses_count_and_prefix() {
+        let i = lamparray_info(&dev(&[0, 8, 0, 0xaa, 0xbb])).unwrap();
+        assert_eq!(i.lamp_count, 8);
+        assert_eq!(i.raw_prefix, [1, 8, 0, 0xaa, 0xbb]);
+        let short = lamparray_info(&dev(&[0, 8])).unwrap();
+        assert_eq!(short.lamp_count, 0);
+        assert_eq!(short.raw_prefix.len(), 2);
+        let three = lamparray_info(&dev(&[0, 0x34, 0x12])).unwrap();
+        assert_eq!(three.lamp_count, 0x1234);
+        let big = lamparray_info(&dev(&[0u8; 40])).unwrap();
+        assert_eq!(big.raw_prefix.len(), 23);
+    }
+
+    #[test]
+    fn lamparray_leds_parse_positions() {
+        let mut reply = vec![0u8; 29];
+        reply[3..7].copy_from_slice(&1500u32.to_le_bytes());
+        reply[7..11].copy_from_slice(&2000u32.to_le_bytes());
+        reply[11..15].copy_from_slice(&250u32.to_le_bytes());
+        reply[19..23].copy_from_slice(&0x0aa1u32.to_le_bytes());
+        let d = dev(&reply);
+        let leds = lamparray_leds(&d, 2).unwrap();
+        assert_eq!(leds.len(), 2);
+        assert_eq!((leds[1].id, leds[1].x_mm, leds[1].y_mm, leds[1].z_mm, leds[1].purpose), (1, 1.5, 2.0, 0.25, 0x0aa1));
+        assert_eq!(d.sent.borrow()[1], [0x02, 1, 0]);
+        let exact = dev(&reply[..23]);
+        assert_eq!(lamparray_leds(&exact, 1).unwrap().len(), 1);
+        let short = dev(&reply[..22]);
+        assert!(lamparray_leds(&short, 3).unwrap().is_empty());
+        let many = dev(&reply);
+        assert_eq!(lamparray_leds(&many, 40).unwrap().len(), 32);
+        let failing = FakeDev { fail_send_at: Some(0), ..dev(&reply) };
+        assert!(lamparray_leds(&failing, 1).is_err());
+    }
+
+    #[test]
+    fn multi_solid_brightness_and_effect_send_sequences() {
+        let c = Rgb { r: 9, g: 8, b: 7 };
+        let d = dev(&[]);
+        assert_eq!(lamparray_multi(&d, &[(0, c, 255); 10]).unwrap(), 8);
+        let sent = d.sent.borrow();
+        assert_eq!(sent[0], build_lamparray_control(false));
+        assert_eq!(sent[1], build_lamparray_multi_update(&[(0, c, 255); 8]));
+        drop(sent);
+        assert_eq!(lamparray_multi(&dev(&[]), &[(0, c, 1); 3]).unwrap(), 3);
+        assert!(lamparray_multi(&FakeDev { fail_send_at: Some(1), ..dev(&[]) }, &[(0, c, 1)]).is_err());
+
+        let s = dev(&[0, 8, 0]);
+        assert_eq!(lamparray_solid(&s, c, 200).unwrap(), 8);
+        assert_eq!(s.sent.borrow()[1], build_lamparray_range_update(0, 7, c, 200));
+        assert_eq!(lamparray_solid(&dev(&[0, 0, 0]), c, 1).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(lamparray_solid(&FakeDev { fail_send_at: Some(1), ..dev(&[0, 1, 0]) }, c, 1).is_err());
+
+        let b = dev(&[]);
+        kbd_brightness(&b, 1).unwrap();
+        assert_eq!(*b.sent.borrow(), vec![build_init_5a_packet().to_vec(), build_brightness_packet(1).to_vec()]);
+        assert!(kbd_brightness(&FakeDev { fail_send_at: Some(0), ..dev(&[]) }, 1).is_ok());
+        assert!(kbd_brightness(&FakeDev { fail_send_at: Some(1), ..dev(&[]) }, 1).is_err());
+
+        let e = dev(&[]);
+        let mode = build_aura_mode_packet(AuraZone::All, AuraMode::Static, c, c, AuraSpeed::Med);
+        aura_effect(&e, &mode).unwrap();
+        let want: Vec<Vec<u8>> = vec![build_init_5a_packet().to_vec(), mode.to_vec(), build_aura_set_packet().to_vec(), build_aura_apply_packet().to_vec()];
+        assert_eq!(*e.sent.borrow(), want);
+        for at in 1..=3 {
+            assert!(aura_effect(&FakeDev { fail_send_at: Some(at), ..dev(&[]) }, &mode).is_err());
+        }
+    }
+
+    #[test]
+    fn public_wrappers_need_the_device() {
+        let r = FakeRoot::new();
+        let c = Rgb { r: 1, g: 1, b: 1 };
+        assert!(set_lamparray_autonomous(true).is_ok());
+        assert_eq!(set_kbd_brightness(1).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(set_aura_effect(AuraZone::All, AuraMode::Static, c, c, AuraSpeed::Med).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(set_lamparray_solid(c, 1).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(probe_lamparray().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(probe_lamparray_leds(1).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(set_lamparray_multi(&[]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(set_lamparray_multi(&[(0, c, 1)]).unwrap_err().kind(), io::ErrorKind::NotFound);
+        // Con nodos presentes (archivos regulares) el ioctl falla: el error se propaga.
+        hid(&r, "0003:0B05:19B6.0001", AURA_DESC, Some("hidraw3"));
+        hid(&r, "0003:0B05:19B6.0002", LAMP_DESC, Some("hidraw4"));
+        assert!(set_lamparray_autonomous(false).is_err());
+        assert!(set_kbd_brightness(1).is_err());
+        assert!(set_aura_effect(AuraZone::All, AuraMode::Static, c, c, AuraSpeed::Med).is_err());
+        assert!(set_lamparray_solid(c, 1).is_err());
+        assert!(probe_lamparray().is_err());
+        assert!(set_lamparray_multi(&[(0, c, 1)]).is_err());
+        assert!(probe_lamparray_leds(1).is_err());
+        assert!(probe_lamparray_leds(0).unwrap().is_empty());
+        std::fs::remove_file(r.path("/dev/hidraw4")).unwrap();
+        assert!(set_lamparray_autonomous(true).is_err());
     }
 }

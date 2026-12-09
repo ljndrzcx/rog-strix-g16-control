@@ -234,11 +234,35 @@ fn restore_hardware_state(
     }
 }
 
-/// Comando guardado en `state.json`; uno que ya no parsea (p. ej. de una versión anterior) se avisa y se ignora.
+/// Comando guardado en `state.json`. Las versiones previas al parser estricto guardaban la línea
+/// tal como llegó, así que si no parsea se lee como lo hacía el parser antiguo; si ni así, se avisa y se ignora.
 fn saved_command(line: &str) -> Option<Command> {
     Command::parse(line)
+        .or_else(|e| legacy_saved_command(line).ok_or(e))
         .map_err(|e| eprintln!("[rog-g614d] Aviso: estado guardado inválido '{line}': {e}"))
         .ok()
+}
+
+/// Semántica del parser anterior para los comandos que se guardan: un opcional inválido toma su
+/// valor por defecto y lo que sobra se ignora (incluidos los LEDs tras un espacio en `aura leds`).
+fn legacy_saved_command(line: &str) -> Option<Command> {
+    let t: Vec<&str> = line.split_whitespace().collect();
+    let tok = |i: usize| t.get(i).copied();
+    match (tok(0)?, tok(1)?) {
+        ("aura", "brightness") => Some(Command::AuraBrightness(tok(2)?.parse::<u8>().ok()?.min(3))),
+        ("aura", "color") => Some(Command::AuraColor {
+            color: Rgb::from_hex(tok(2)?).ok()?,
+            mode: tok(3).and_then(AuraMode::from_str).unwrap_or(AuraMode::Static),
+            speed: tok(4).and_then(AuraSpeed::from_str).unwrap_or(AuraSpeed::Med),
+            zone: tok(5).and_then(AuraZone::from_str).unwrap_or(AuraZone::All),
+        }),
+        ("aura", "lamparray") => Some(Command::AuraLampArray {
+            color: Rgb::from_hex(tok(2)?).ok()?,
+            intensity: tok(3).and_then(|s| s.parse().ok()).unwrap_or(255),
+        }),
+        ("aura", "leds") => Command::parse(&format!("aura leds {}", tok(2)?)).ok(),
+        _ => None,
+    }
 }
 
 fn apply_power_profile(
@@ -622,6 +646,22 @@ mod fs_tests {
         let ok2 = Mutex::new(PersistedState { last_brightness_cmd: Some("battery limit 60".into()), last_aura_cmd: Some("profile set quiet".into()) });
         restore_hardware_state(&cfg(&r), &ok2, &br);
         assert_eq!((br.load(Ordering::Relaxed), r.r(LIMIT), r.r(PROFILE)), (0, "60\n".into(), "quiet\n".into()));
+    }
+
+    #[test]
+    fn saved_state_from_the_lenient_parser_still_restores() {
+        let c = |l: &str| saved_command(l).map(|c| c.to_string());
+        assert_eq!(c("aura color ff0000 breath med lightbar").as_deref(), Some("aura color ff0000 static med lightbar"));
+        assert_eq!(c("aura color FF0000 wave high all sobra").as_deref(), Some("aura color ff0000 wave high all"));
+        assert_eq!(c("aura lamparray 00ff00 mucho").as_deref(), Some("aura lamparray 00ff00 255"));
+        assert_eq!(c("aura lamparray 00ff00 9 x").as_deref(), Some("aura lamparray 00ff00 9"));
+        assert_eq!(c("aura leds 0:ff0000, 4:00ff00").as_deref(), Some("aura leds 0:ff0000"));
+        assert_eq!(c("aura brightness 7").as_deref(), Some("aura brightness 3"));
+        assert_eq!(c("aura brightness 2 x").as_deref(), Some("aura brightness 2"));
+        assert_eq!(c("profile set quiet").as_deref(), Some("profile set quiet"));
+        for bad in ["aura color zzz", "aura brightness alto", "aura leds", "aura autonomous talvez", "profile set 7", "", "aura"] {
+            assert_eq!(c(bad), None, "{bad}");
+        }
     }
 
     #[test]

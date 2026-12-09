@@ -21,6 +21,8 @@ use rog_g614::input::mapper::CopilotMapper;
 use rog_g614::protocol::execute_command;
 use rog_g614::sysfs::{battery, fans, profile};
 
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
+
 extern "C" {
     fn chown(path: *const i8, owner: u32, group: u32) -> i32;
 }
@@ -178,17 +180,18 @@ fn configure_socket_permissions(path: &Path, group_name: &str) {
 }
 
 fn lookup_group_gid(group_name: &str) -> Option<u32> {
-    let content = fs::read_to_string("/etc/group").ok()?;
-    for line in content.lines() {
+    parse_group_gid(&fs::read_to_string("/etc/group").ok()?, group_name)
+}
+
+/// `name:pw:gid:...`; una línea vacía o malformada se salta (antes `?` abortaba toda la búsqueda).
+fn parse_group_gid(content: &str, group_name: &str) -> Option<u32> {
+    content.lines().find_map(|line| {
         let mut parts = line.split(':');
-        let name = parts.next()?;
-        let _pw = parts.next()?;
-        let gid_s = parts.next()?;
-        if name == group_name {
-            return gid_s.parse::<u32>().ok();
+        if parts.next()? != group_name {
+            return None;
         }
-    }
-    None
+        parts.nth(1)?.parse().ok()
+    })
 }
 
 fn restore_hardware_state(
@@ -354,7 +357,12 @@ fn run_action(
         }
         "" | "none" => {}
         cmd => {
-            let _ = std::process::Command::new("sh").arg("-c").arg(cmd).spawn();
+            // Sin wait() cada pulsación deja un zombie colgado del daemon.
+            if let Ok(mut child) = std::process::Command::new("sh").arg("-c").arg(cmd).spawn() {
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
         }
     }
 }
@@ -366,6 +374,9 @@ fn handle_client(
     persisted: &Mutex<PersistedState>,
     kbd_brightness: &AtomicU8,
 ) {
+    // El accept es secuencial: un cliente que no envía `\n` congelaría el socket para todos.
+    let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
     let mut line = String::new();
     let mut reader = BufReader::new(&stream);
     if reader.read_line(&mut line).is_err() {
@@ -413,4 +424,59 @@ fn handle_client(
         Err(err) => format!("ERR\n{err}\n"),
     };
     let _ = stream.write_all(reply.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn zombie_children() -> usize {
+        let me = std::process::id().to_string();
+        fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let stat = fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+                let rest = stat.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
+                let mut f = rest.split_whitespace();
+                f.next() == Some("Z") && f.next() == Some(me.as_str())
+            })
+            .count()
+    }
+
+    #[test]
+    fn group_lookup_skips_blank_and_malformed_lines() {
+        let g = "\nroot:x:0:\nroto\nwheel:x:1:alice\nrogqa:x:1001:\n";
+        assert_eq!(parse_group_gid(g, "rogqa"), Some(1001));
+        assert_eq!(parse_group_gid(g, "wheel"), Some(1));
+        assert_eq!(parse_group_gid(g, "nadie"), None);
+        assert_eq!(parse_group_gid("bad:x:nope:\n", "bad"), None);
+    }
+
+    #[test]
+    fn silent_client_does_not_block_daemon() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let cfg = Config::default();
+            handle_client(
+                server,
+                &cfg,
+                &Mutex::new(None),
+                &Mutex::new(PersistedState::default()),
+                &AtomicU8::new(2),
+            );
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(CLIENT_TIMEOUT * 3).is_ok(), "handle_client sigue bloqueado");
+    }
+
+    #[test]
+    fn custom_action_child_is_reaped() {
+        let cfg = Config::default();
+        run_action("true", &cfg, &AtomicU8::new(0), &Mutex::new(None), &Mutex::new(PersistedState::default()));
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(zombie_children(), 0);
+    }
 }

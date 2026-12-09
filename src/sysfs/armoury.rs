@@ -24,6 +24,13 @@ pub fn read_attr(name: &str) -> io::Result<ArmouryAttr> {
 }
 
 pub fn read_attr_from(root: &Path, name: &str) -> io::Result<ArmouryAttr> {
+    // El nombre llega del socket: sin este filtro `../..` escapa de ARMOURY_ROOT y root escribe fuera.
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Atributo inválido '{name}'"),
+        ));
+    }
     let dir = root.join(name);
     let current = read_trimmed(dir.join("current_value"))?
         .parse::<i32>()
@@ -120,6 +127,22 @@ pub fn read_all_known() -> Vec<ArmouryAttr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn rejects_attr_names_that_escape_root() {
+        let root = std::env::temp_dir().join(format!("rog_arm_{}", std::process::id()));
+        fs::create_dir_all(root.join("nv_tgp")).unwrap();
+        fs::write(root.join("nv_tgp/current_value"), "100\n").unwrap();
+        fs::write(root.join("current_value"), "7\n").unwrap();
+        let sub = root.join("nv_tgp");
+        for bad in ["..", "../nv_tgp", "nv_tgp/..", "", "a b"] {
+            let e = read_attr_from(&sub, bad).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad}");
+        }
+        assert_eq!(read_attr_from(&root, "nv_tgp").unwrap().current, 100);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn validates_range_and_possible_values() {

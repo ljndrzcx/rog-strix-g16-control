@@ -78,7 +78,8 @@ pub struct Rgb {
 impl Rgb {
     pub fn from_hex(hex: &str) -> Result<Self, String> {
         let s = hex.trim().trim_start_matches('#');
-        if s.len() != 6 {
+        // Solo ASCII hex: con UTF-8, `&s[0..2]` cae en mitad de un carácter y hace panic.
+        if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("Color inválido '{hex}': esperado RRGGBB (ej. ff0033)"));
         }
         let r = u8::from_str_radix(&s[0..2], 16).map_err(|_| format!("Hex inválido '{hex}'"))?;
@@ -344,6 +345,14 @@ pub fn set_lamparray_solid(color: Rgb, intensity: u8) -> io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_hex_rejects_non_ascii_without_panic() {
+        // 6 bytes pero 4 caracteres: antes `&s[0..2]` hacía panic y tumbaba el daemon.
+        assert!(Rgb::from_hex("aééb").is_err());
+        assert!(Rgb::from_hex("+f+f+f").is_err());
+        assert_eq!(Rgb::from_hex(" #0A0b0C ").unwrap(), Rgb { r: 10, g: 11, b: 12 });
+    }
 
     #[test]
     fn parses_hex_and_builds_packets() {

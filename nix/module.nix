@@ -2,10 +2,11 @@
 
 let
   cfg = config.services.rog-g614;
+  # toJSON escapa comillas y barras: un comando con `"` ya no rompe el TOML.
   formatList = xs: "[${lib.concatMapStringsSep ", " toString xs}]";
   configFile = pkgs.writeText "rog-g614-config.toml" ''
     socket_path = "/run/rog-g614d.sock"
-    socket_group = "${cfg.socketGroup}"
+    socket_group = ${builtins.toJSON cfg.socketGroup}
     state_path = "/var/lib/rog-g614/state.json"
     ac_profile = "${cfg.acProfile}"
     bat_profile = "${cfg.batteryProfile}"
@@ -13,9 +14,9 @@ let
     remap_copilot_to_rctrl = ${lib.boolToString cfg.remapCopilotToRightCtrl}
     m4_keycodes = ${formatList cfg.m4Keycodes}
     m5_keycodes = ${formatList cfg.m5Keycodes}
-    m4_action = "${cfg.m4Action}"
-    m5_action = "${cfg.m5Action}"
-    initial_aura_color = "${cfg.initialAuraColor}"
+    m4_action = ${builtins.toJSON cfg.m4Action}
+    m5_action = ${builtins.toJSON cfg.m5Action}
+    initial_aura_color = ${builtins.toJSON cfg.initialAuraColor}
     initial_aura_mode = "${cfg.initialAuraMode}"
     initial_kbd_brightness = ${toString cfg.initialKeyboardBrightness}
   '';

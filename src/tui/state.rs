@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::hid::aura::Rgb;
 use crate::protocol::DEFAULT_SOCKET;
 use crate::sysfs::{armoury, battery, fans, profile, BoardInfo};
 
@@ -501,14 +502,7 @@ pub fn save_presets(slots: &[Option<RgbPreset>; 3], path: &Path) -> std::io::Res
 }
 
 pub fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
-    let s = hex.trim().trim_start_matches('#');
-    if s.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-    Some([r, g, b])
+    Rgb::from_hex(hex).ok().map(|c| [c.r, c.g, c.b])
 }
 
 fn read_curve_pct(ch: fans::FanChannel) -> [(u8, u8); 8] {

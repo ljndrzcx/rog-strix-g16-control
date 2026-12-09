@@ -170,3 +170,63 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    const fn k(code: u16, value: i32) -> KeyOut {
+        KeyOut { code, value }
+    }
+
+    #[test]
+    fn bare_f23_maps_to_right_ctrl() {
+        let mut m = CopilotMapper::new();
+        assert_eq!(m.process(KEY_F23, 1), [k(KEY_RIGHTCTRL, 1)]);
+        assert_eq!(m.process(KEY_F23, 2), []);
+        assert_eq!(m.process(KEY_F23, 0), [k(KEY_RIGHTCTRL, 0)]);
+        // Sin Copilot activo, el autorepeat y un release suelto de F23 pasan/mapean tal cual.
+        assert_eq!(m.process(KEY_F23, 2), [k(KEY_F23, 2)]);
+        assert_eq!(m.process(KEY_F23, 0), [k(KEY_RIGHTCTRL, 0)]);
+    }
+
+    #[test]
+    fn f23_with_one_modifier_is_not_the_chord() {
+        let mut m = CopilotMapper::new();
+        assert_eq!(m.process(KEY_LEFTMETA, 1), [k(KEY_LEFTMETA, 1)]);
+        assert_eq!(m.process(KEY_F23, 1), [k(KEY_RIGHTCTRL, 1)]);
+        assert_eq!(m.process(KEY_F23, 0), [k(KEY_RIGHTCTRL, 0)]);
+        assert_eq!(m.process(KEY_LEFTMETA, 0), [k(KEY_LEFTMETA, 0)]);
+        let mut s = CopilotMapper::new();
+        s.process(KEY_LEFTSHIFT, 1);
+        assert_eq!(s.process(KEY_F23, 1), [k(KEY_RIGHTCTRL, 1)]);
+        assert_eq!(s.process(KEY_LEFTSHIFT, 0), [k(KEY_LEFTSHIFT, 0)]);
+    }
+
+    #[test]
+    fn second_chord_while_active_is_not_retriggered() {
+        let mut m = CopilotMapper::new();
+        m.process(KEY_LEFTMETA, 1);
+        m.process(KEY_LEFTSHIFT, 1);
+        m.process(KEY_F23, 1);
+        assert_eq!(m.process(KEY_F23, 1), [k(KEY_RIGHTCTRL, 1)]);
+        assert_eq!(m.process(KEY_F23, 2), []);
+    }
+
+    #[test]
+    fn frame_chord_forwards_other_keys_and_ignores_when_active() {
+        let mut m = CopilotMapper::new();
+        let out = m.process_frame(&[(KEY_LEFTMETA, 1), (KEY_LEFTSHIFT, 1), (KEY_F23, 1), (46, 1)]);
+        assert_eq!(out, [k(KEY_RIGHTCTRL, 1), k(46, 1)]);
+        // Ya activo: el mismo frame no vuelve a emitir RCtrl; los modificadores pasan uno a uno.
+        let again = m.process_frame(&[(KEY_LEFTMETA, 1), (KEY_LEFTSHIFT, 1), (KEY_F23, 1)]);
+        assert_eq!(again, [k(KEY_LEFTMETA, 1), k(KEY_LEFTSHIFT, 1), k(KEY_RIGHTCTRL, 1)]);
+        // Frame parcial: no es acorde.
+        let mut p = CopilotMapper::new();
+        assert_eq!(p.process_frame(&[(KEY_LEFTMETA, 1), (KEY_F23, 1)]), [k(KEY_LEFTMETA, 1), k(KEY_RIGHTCTRL, 1)]);
+        let mut q = CopilotMapper::new();
+        assert_eq!(q.process_frame(&[(KEY_LEFTSHIFT, 1), (KEY_F23, 1)]), [k(KEY_LEFTSHIFT, 1), k(KEY_RIGHTCTRL, 1)]);
+        let mut z = CopilotMapper::new();
+        assert_eq!(z.process_frame(&[(KEY_LEFTMETA, 1), (KEY_LEFTSHIFT, 1)]), [k(KEY_LEFTMETA, 1), k(KEY_LEFTSHIFT, 1)]);
+    }
+}

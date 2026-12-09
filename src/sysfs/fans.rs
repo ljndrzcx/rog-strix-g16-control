@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{read_trimmed, write_value};
+use super::{read_trimmed, sys_path, write_value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FanChannel {
@@ -51,7 +51,7 @@ pub struct FanCurve {
 
 /// Busca un dispositivo hwmon por su archivo `name`.
 pub fn find_hwmon(target_name: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir("/sys/class/hwmon").ok()?;
+    let entries = fs::read_dir(sys_path("/sys/class/hwmon")).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
         if let Ok(name) = read_trimmed(p.join("name")) {
@@ -227,5 +227,113 @@ mod tests {
     fn rejects_non_monotonic_curve() {
         let spec = "30:0,50:10,45:20,65:30,75:40,82:60,88:80,93:100";
         assert!(parse_curve_spec(FanChannel::Cpu, spec).is_err());
+    }
+}
+
+#[cfg(test)]
+mod fs_tests {
+    use super::*;
+    use crate::sysfs::fake::FakeRoot;
+
+    const CURVE: &str = "/sys/class/hwmon/hwmon5";
+
+    fn curve_hwmon(r: &FakeRoot) {
+        r.write(&format!("{CURVE}/name"), "asus_custom_fan_curve\n");
+        for ch in 1..=3 {
+            r.write(&format!("{CURVE}/pwm{ch}_enable"), "2\n");
+            for i in 1..=8 {
+                r.write(&format!("{CURVE}/pwm{ch}_auto_point{i}_temp"), &format!("{}\n", 30 + i * 8));
+                r.write(&format!("{CURVE}/pwm{ch}_auto_point{i}_pwm"), &format!("{}\n", i * 30));
+            }
+        }
+    }
+
+    #[test]
+    fn channels_parse_and_label() {
+        for (s, c, l) in [("CPU", FanChannel::Cpu, "cpu"), ("2", FanChannel::Gpu, "gpu"), ("mid", FanChannel::Mid, "mid")] {
+            assert_eq!(FanChannel::from_str(s), Some(c));
+            assert_eq!(c.label(), l);
+        }
+        assert_eq!(FanChannel::from_str("1"), Some(FanChannel::Cpu));
+        assert_eq!(FanChannel::from_str("gpu"), Some(FanChannel::Gpu));
+        assert_eq!(FanChannel::from_str("3"), Some(FanChannel::Mid));
+        assert_eq!(FanChannel::from_str("4"), None);
+        assert_eq!(FanChannel::Mid as u8, 3);
+    }
+
+    #[test]
+    fn rpms_labels_and_cpu_temp() {
+        let r = FakeRoot::new();
+        assert!(read_fan_rpms().is_empty());
+        assert_eq!(read_cpu_temp_c(), None);
+        r.write("/sys/class/hwmon/hwmon0/name", "k10temp\n")
+            .write("/sys/class/hwmon/hwmon0/temp1_input", "45500\n")
+            .write("/sys/class/hwmon/hwmon1/name", "asus\n")
+            .write("/sys/class/hwmon/hwmon1/fan1_input", "2100\n")
+            .write("/sys/class/hwmon/hwmon1/fan1_label", "cpu_fan\n")
+            .write("/sys/class/hwmon/hwmon1/fan2_input", "x\n")
+            .write("/sys/class/hwmon/hwmon1/fan3_input", "1800\n");
+        let f = read_fan_rpms();
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].label.as_str(), f[0].rpm), ("cpu_fan", 2100));
+        assert_eq!((f[1].label.as_str(), f[1].rpm), ("fan3", 1800));
+        assert_eq!(read_cpu_temp_c(), Some(45.5));
+        assert_eq!(find_hwmon("asus"), Some(r.path("/sys/class/hwmon/hwmon1")));
+        assert_eq!(find_hwmon("nvme"), None);
+    }
+
+    #[test]
+    fn curve_spec_boundaries_and_rounding() {
+        let ok = |s: &str| parse_curve_spec(FanChannel::Gpu, s);
+        let c = ok("20:0, 20:1,30:50,40:50%,50:99,60:100,70:100,110:100").unwrap();
+        assert_eq!(c.channel, FanChannel::Gpu);
+        assert!(c.enabled);
+        let pwm: Vec<u8> = c.points.iter().map(|p| p.pwm).collect();
+        assert_eq!(pwm, [0, 3, 128, 128, 252, 255, 255, 255]);
+        assert_eq!(c.points[7].temp_c, 110);
+        assert!(ok("30:0,40:0").unwrap_err().contains("recibidos: 2"));
+        assert!(ok("30:0,40:0,50:0,60:0,70:0,80:0,90:0,100:0,105:0").unwrap_err().contains("recibidos: 9"));
+        assert!(ok("19:0,40:0,50:0,60:0,70:0,80:0,90:0,100:0").unwrap_err().contains("Punto #1"));
+        assert!(ok("20:0,40:0,50:0,60:0,70:0,80:0,90:0,111:0").unwrap_err().contains("Punto #8"));
+        assert!(ok("20:0,40:0,50:101,60:0,70:0,80:0,90:0,100:0").unwrap_err().contains("101%"));
+        assert!(ok("20:0,40-0,50:0,60:0,70:0,80:0,90:0,100:0").unwrap_err().contains("Punto #2"));
+        assert!(ok("20:0,40:0,x:0,60:0,70:0,80:0,90:0,100:0").unwrap_err().contains("temperatura inválida"));
+        assert!(ok("20:0,40:0,50:y,60:0,70:0,80:0,90:0,100:0").unwrap_err().contains("porcentaje inválido"));
+        assert!(ok("20:0,40:0,39:0,60:0,70:0,80:0,90:0,100:0").unwrap_err().contains("(39 < 40)"));
+    }
+
+    #[test]
+    fn read_and_write_curves_through_hwmon() {
+        let r = FakeRoot::new();
+        assert_eq!(read_fan_curve(FanChannel::Cpu).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(enable_custom_curves().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(reset_fans_auto().unwrap_err().kind(), io::ErrorKind::NotFound);
+        curve_hwmon(&r);
+        let c = read_fan_curve(FanChannel::Gpu).unwrap();
+        assert!(!c.enabled);
+        assert_eq!(c.points[0], CurvePoint { temp_c: 38, pwm: 30 });
+        assert_eq!(c.points[7], CurvePoint { temp_c: 94, pwm: 240 });
+
+        let mut w = parse_curve_spec(FanChannel::Mid, "30:0,45:0,55:10,65:25,75:45,82:65,88:85,93:100").unwrap();
+        write_fan_curve(&w).unwrap();
+        assert_eq!(read_fan_curve(FanChannel::Mid).unwrap(), w);
+        assert_eq!(r.read(&format!("{CURVE}/pwm3_auto_point8_pwm")), "255\n");
+        assert_eq!(r.read(&format!("{CURVE}/pwm1_enable")), "2\n");
+        w.enabled = false;
+        write_fan_curve(&w).unwrap();
+        assert_eq!(r.read(&format!("{CURVE}/pwm3_enable")), "2\n");
+
+        enable_custom_curves().unwrap();
+        for ch in 1..=3 {
+            assert_eq!(r.read(&format!("{CURVE}/pwm{ch}_enable")), "1\n");
+        }
+        reset_fans_auto().unwrap();
+        for ch in 1..=3 {
+            assert_eq!(r.read(&format!("{CURVE}/pwm{ch}_enable")), "2\n");
+        }
+        r.write(&format!("{CURVE}/pwm1_auto_point3_pwm"), "300\n");
+        assert_eq!(read_fan_curve(FanChannel::Cpu).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        r.write(&format!("{CURVE}/pwm1_auto_point3_temp"), "-1\n");
+        assert_eq!(read_fan_curve(FanChannel::Cpu).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 }

@@ -3,6 +3,8 @@ use std::io::{self, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 
+use crate::sysfs::sys_path;
+
 const IOC_WRITE: u64 = 1;
 const IOC_READ: u64 = 2;
 
@@ -41,7 +43,7 @@ pub struct AsusHidDevice {
 /// Descubre las interfaces HID del controlador ASUS N-KEY (`0B05:19B6`).
 pub fn discover_asus_hid() -> Vec<AsusHidDevice> {
     let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/sys/bus/hid/devices") else {
+    let Ok(entries) = fs::read_dir(sys_path("/sys/bus/hid/devices")) else {
         return found;
     };
 
@@ -71,7 +73,7 @@ pub fn discover_asus_hid() -> Vec<AsusHidDevice> {
             if raw_name.starts_with("hidraw") {
                 found.push(AsusHidDevice {
                     sysfs_id: name.clone(),
-                    hidraw_path: PathBuf::from("/dev").join(raw_name),
+                    hidraw_path: sys_path("/dev").join(raw_name),
                     role,
                     descriptor_len: desc.len(),
                 });
@@ -80,6 +82,17 @@ pub fn discover_asus_hid() -> Vec<AsusHidDevice> {
         }
     }
     found
+}
+
+/// Abre el primer hidraw ASUS con el rol pedido.
+pub fn open_role(role: AsusHidRole) -> io::Result<HidRawHandle> {
+    let dev = discover_asus_hid()
+        .into_iter()
+        .find(|d| d.role == role)
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("Interfaz {role:?} (0b05:19b6) no encontrada"))
+        })?;
+    HidRawHandle::open(&dev.hidraw_path)
 }
 
 pub struct HidRawHandle {
@@ -92,7 +105,19 @@ impl HidRawHandle {
         Ok(Self { file })
     }
 
-    pub fn send_feature(&self, report: &[u8]) -> io::Result<usize> {
+    pub fn write_output(&mut self, report: &[u8]) -> io::Result<()> {
+        self.file.write_all(report)
+    }
+}
+
+/// Feature reports HID. El trait deja verificar secuencias y parseo de paquetes sin /dev/hidraw.
+pub trait FeatureIo {
+    fn send_feature(&self, report: &[u8]) -> io::Result<usize>;
+    fn get_feature(&self, report_id: u8, buf: &mut [u8]) -> io::Result<usize>;
+}
+
+impl FeatureIo for HidRawHandle {
+    fn send_feature(&self, report: &[u8]) -> io::Result<usize> {
         let req = hidiocsfeature(report.len());
         let ret = unsafe { ioctl(self.file.as_raw_fd(), req, report.as_ptr()) };
         if ret < 0 {
@@ -102,7 +127,7 @@ impl HidRawHandle {
         }
     }
 
-    pub fn get_feature(&self, report_id: u8, buf: &mut [u8]) -> io::Result<usize> {
+    fn get_feature(&self, report_id: u8, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "buffer vacío"));
         }
@@ -115,8 +140,65 @@ impl HidRawHandle {
             Ok(ret as usize)
         }
     }
+}
 
-    pub fn write_output(&mut self, report: &[u8]) -> io::Result<()> {
-        self.file.write_all(report)
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::sysfs::fake::FakeRoot;
+
+    pub(crate) const AURA_DESC: &[u8] = &[0x06, 0x31, 0xff, 0x85, 0x5d, 0x09];
+    pub(crate) const LAMP_DESC: &[u8] = &[0x05, 0x59, 0x09, 0x01, 0xa1];
+
+    /// Registra un dispositivo HID falso y su nodo /dev/hidrawN (archivo regular).
+    pub(crate) fn hid(r: &FakeRoot, id: &str, desc: &[u8], hidraw: Option<&str>) {
+        let dir = r.path(&format!("/sys/bus/hid/devices/{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("report_descriptor"), desc).unwrap();
+        if let Some(h) = hidraw {
+            r.mkdir(&format!("/sys/bus/hid/devices/{id}/hidraw/{h}"));
+            r.write(&format!("/dev/{h}"), "");
+        }
+    }
+
+    #[test]
+    fn ioctl_numbers_match_linux_headers() {
+        // HIDIOCSFEATURE(len) = _IOC(_IOC_WRITE|_IOC_READ, 'H', 0x06, len)
+        assert_eq!(hidiocsfeature(64), 0xC040_4806);
+        assert_eq!(hidiocgfeature(23), 0xC017_4807);
+        assert_eq!(ioc(1, b'E', 0x90, 4), 0x4004_4590);
+    }
+
+    #[test]
+    fn discovers_roles_by_descriptor() {
+        let r = FakeRoot::new();
+        assert!(discover_asus_hid().is_empty());
+        hid(&r, "0003:0B05:19B6.0001", AURA_DESC, Some("hidraw3"));
+        hid(&r, "0003:0b05:19b6.0002", LAMP_DESC, Some("hidraw4"));
+        hid(&r, "0003:0B05:19B6.0003", &[0x05, 0x01], Some("hidraw5"));
+        hid(&r, "0003:0B05:19B6.0004", AURA_DESC, None);
+        hid(&r, "0003:046D:C52B.0005", AURA_DESC, Some("hidraw6"));
+        r.mkdir("/sys/bus/hid/devices/0003:0B05:19B6.0006");
+        r.mkdir("/sys/bus/hid/devices/0003:0B05:19B6.0001/hidraw/other");
+        let mut found = discover_asus_hid();
+        found.sort_by(|a, b| a.sysfs_id.cmp(&b.sysfs_id));
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].role, AsusHidRole::AuraNKey);
+        assert_eq!(found[0].hidraw_path, r.path("/dev/hidraw3"));
+        assert_eq!(found[0].descriptor_len, AURA_DESC.len());
+        assert_eq!(found[0].sysfs_id, "0003:0B05:19B6.0001");
+        assert_eq!(found[1].role, AsusHidRole::LampArray);
+        assert_eq!(found[1].hidraw_path, r.path("/dev/hidraw4"));
+    }
+
+    #[test]
+    fn open_role_finds_and_opens_node() {
+        let r = FakeRoot::new();
+        assert_eq!(open_role(AsusHidRole::LampArray).err().unwrap().kind(), io::ErrorKind::NotFound);
+        hid(&r, "0003:0B05:19B6.0002", LAMP_DESC, Some("hidraw4"));
+        let mut h = open_role(AsusHidRole::LampArray).unwrap();
+        h.write_output(&[1, 2, 3]).unwrap();
+        assert_eq!(std::fs::read(r.path("/dev/hidraw4")).unwrap(), [1, 2, 3]);
+        assert!(open_role(AsusHidRole::AuraNKey).is_err());
     }
 }

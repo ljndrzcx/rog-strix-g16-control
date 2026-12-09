@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use rog_g614::hid::aura::{probe_lamparray, probe_lamparray_leds};
 use rog_g614::hid::raw::discover_asus_hid;
@@ -41,6 +42,9 @@ fn main() {
 
     // Intentar primero hablar con el daemon `rog-g614d` por Unix socket.
     if let Ok(mut stream) = UnixStream::connect(DEFAULT_SOCKET) {
+        // Sin timeout, un daemon ocupado o colgado dejaba a rogctl (y al hook de resume) esperando para siempre.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let cmd_line = format!("{}\n", args.join(" "));
         if stream.write_all(cmd_line.as_bytes()).is_ok() {
             let mut resp = String::new();

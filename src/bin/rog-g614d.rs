@@ -18,7 +18,7 @@ use rog_g614::input::evdev::{
     discover_asus_inputs, grab_device, read_event, VirtualKeyboard, EV_KEY, EV_SYN, SYN_REPORT,
 };
 use rog_g614::input::mapper::CopilotMapper;
-use rog_g614::protocol::execute_command;
+use rog_g614::protocol::{Command, PersistSlot};
 use rog_g614::sysfs::{battery, fans, profile, sys_path};
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -208,20 +208,18 @@ fn restore_hardware_state(
 
     let state = persisted.lock().map(|g| g.clone()).unwrap_or_default();
 
-    if let Some(ref br_cmd) = state.last_brightness_cmd {
-        let tokens: Vec<String> = br_cmd.split_whitespace().map(String::from).collect();
-        if let Ok(_) = execute_command(&tokens) {
-            if let Some(lvl) = tokens.get(2).and_then(|s| s.parse::<u8>().ok()) {
-                kbd_brightness.store(lvl.min(3), Ordering::Relaxed);
+    if let Some(cmd) = state.last_brightness_cmd.as_deref().and_then(saved_command) {
+        if cmd.execute().is_ok() {
+            if let Command::AuraBrightness(lvl) = cmd {
+                kbd_brightness.store(lvl, Ordering::Relaxed);
             }
         }
     } else if let Some(lvl) = cfg.initial_kbd_brightness {
         let _ = set_kbd_brightness(lvl);
     }
 
-    if let Some(ref aura_cmd) = state.last_aura_cmd {
-        let tokens: Vec<String> = aura_cmd.split_whitespace().map(String::from).collect();
-        let _ = execute_command(&tokens);
+    if let Some(cmd) = state.last_aura_cmd.as_deref().and_then(saved_command) {
+        let _ = cmd.execute();
     } else if let Some(ref hex) = cfg.initial_aura_color {
         if let Ok(rgb) = Rgb::from_hex(hex) {
             let mode = AuraMode::from_str(&cfg.initial_aura_mode).unwrap_or(AuraMode::Static);
@@ -234,6 +232,13 @@ fn restore_hardware_state(
             );
         }
     }
+}
+
+/// Comando guardado en `state.json`; uno que ya no parsea (p. ej. de una versión anterior) se avisa y se ignora.
+fn saved_command(line: &str) -> Option<Command> {
+    Command::parse(line)
+        .map_err(|e| eprintln!("[rog-g614d] Aviso: estado guardado inválido '{line}': {e}"))
+        .ok()
 }
 
 fn apply_power_profile(
@@ -349,7 +354,7 @@ fn run_action(
                 eprintln!("[rog-g614d] Error ajustando brillo teclado: {e}");
             } else {
                 if let Ok(mut st) = persisted.lock() {
-                    st.last_brightness_cmd = Some(format!("aura brightness {next}"));
+                    st.last_brightness_cmd = Some(Command::AuraBrightness(next).to_string());
                     st.save(Path::new(&cfg.state_path));
                 }
                 eprintln!("[rog-g614d] Brillo teclado ciclado a {next}/3");
@@ -382,42 +387,38 @@ fn handle_client(
     if reader.read_line(&mut line).is_err() {
         return;
     }
-    let trimmed = line.trim();
-    let tokens: Vec<String> = trimmed.split_whitespace().map(String::from).collect();
+    let cmd = match Command::parse(&line) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            let _ = stream.write_all(format!("ERR\n{err}\n").as_bytes());
+            return;
+        }
+    };
 
-    if tokens.first().map(String::as_str) == Some("restore") {
+    if cmd == Command::Restore {
         restore_hardware_state(cfg, persisted, kbd_brightness);
-        let _ = stream.write_all(b"OK\nEstado restaurado (bater\xc3\xada, curvas y RGB)\n");
+        let _ = stream.write_all("OK\nEstado restaurado (batería, curvas y RGB)\n".as_bytes());
         return;
     }
 
-    let reply = match execute_command(&tokens) {
+    let reply = match cmd.execute() {
         Ok(out) => {
-            match tokens.first().map(String::as_str) {
-                Some("profile") => {
-                    if let Ok(mut guard) = last_profile.lock() {
-                        *guard = profile::read_profile().ok();
-                    }
+            if matches!(cmd, Command::ProfileGet | Command::ProfileNext | Command::ProfileSet(_)) {
+                if let Ok(mut guard) = last_profile.lock() {
+                    *guard = profile::read_profile().ok();
                 }
-                Some("aura") => {
-                    if let Ok(mut st) = persisted.lock() {
-                        match tokens.get(1).map(String::as_str) {
-                            Some("brightness") => {
-                                st.last_brightness_cmd = Some(trimmed.to_string());
-                                if let Some(lvl) = tokens.get(2).and_then(|s| s.parse::<u8>().ok()) {
-                                    kbd_brightness.store(lvl.min(3), Ordering::Relaxed);
-                                }
-                                st.save(Path::new(&cfg.state_path));
-                            }
-                            Some("color" | "lamparray" | "leds") => {
-                                st.last_aura_cmd = Some(trimmed.to_string());
-                                st.save(Path::new(&cfg.state_path));
-                            }
-                            _ => {}
-                        }
+            }
+            if let Some(slot) = cmd.persist_slot() {
+                if let Ok(mut st) = persisted.lock() {
+                    match slot {
+                        PersistSlot::Brightness => st.last_brightness_cmd = Some(cmd.to_string()),
+                        PersistSlot::Aura => st.last_aura_cmd = Some(cmd.to_string()),
                     }
+                    st.save(Path::new(&cfg.state_path));
                 }
-                _ => {}
+                if let Command::AuraBrightness(lvl) = cmd {
+                    kbd_brightness.store(lvl, Ordering::Relaxed);
+                }
             }
             format!("OK\n{out}\n")
         }
@@ -610,17 +611,17 @@ mod fs_tests {
         restore_hardware_state(&Config { charge_limit: Some(10), ..cfg(&r) }, &st(), &br);
         assert_eq!(r.r(LIMIT), "70\n");
 
-        // Un comando persistido que el protocolo ejecuta con éxito fija el brillo con su 3er token (máx. 3).
-        let ok = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set 7".into()), last_aura_cmd: Some("profile set quiet".into()) });
-        restore_hardware_state(&Config { charge_limit: None, ..cfg(&r) }, &ok, &br);
-        assert_eq!(br.load(Ordering::Relaxed), 0, "profile set 7 falla: no toca el brillo");
-        let ok2 = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set performance".into()), last_aura_cmd: None });
-        restore_hardware_state(&cfg(&r), &ok2, &br);
+        // Lo guardado se reaplica si parsea; lo inválido se ignora sin abortar el resto.
+        let bad = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set 7".into()), last_aura_cmd: Some("profile set quiet".into()) });
+        restore_hardware_state(&Config { charge_limit: None, ..cfg(&r) }, &bad, &br);
+        assert_eq!((br.load(Ordering::Relaxed), r.r(PROFILE)), (0, "quiet\n".into()));
+        let ok = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set performance".into()), last_aura_cmd: None });
+        restore_hardware_state(&cfg(&r), &ok, &br);
         assert_eq!(r.r(PROFILE), "performance\n");
-        assert_eq!(br.load(Ordering::Relaxed), 0, "tercer token no numérico");
-        let ok3 = Mutex::new(PersistedState { last_brightness_cmd: Some("battery limit 60".into()), last_aura_cmd: Some("profile set quiet".into()) });
-        restore_hardware_state(&cfg(&r), &ok3, &br);
-        assert_eq!((br.load(Ordering::Relaxed), r.r(LIMIT), r.r(PROFILE)), (3, "60\n".into(), "quiet\n".into()));
+        // Solo `aura brightness N` fija el brillo: antes `battery limit 60` lo dejaba en 3 por su tercer token.
+        let ok2 = Mutex::new(PersistedState { last_brightness_cmd: Some("battery limit 60".into()), last_aura_cmd: Some("profile set quiet".into()) });
+        restore_hardware_state(&cfg(&r), &ok2, &br);
+        assert_eq!((br.load(Ordering::Relaxed), r.r(LIMIT), r.r(PROFILE)), (0, "60\n".into(), "quiet\n".into()));
     }
 
     #[test]
@@ -725,5 +726,7 @@ mod fs_tests {
         assert_eq!(talk("battery limit 66\n", &c, &last, &s, &br), "OK\nLímite de carga ajustado a 66%\n");
         assert_eq!(*last.lock().unwrap(), Some(profile::PlatformProfile::Quiet));
         assert_eq!(talk("", &c, &last, &s, &br), "ERR\nComando vacío\n");
+        assert_eq!(talk("aura color ff0000 breath\n", &c, &last, &s, &br), "ERR\nModo Aura inválido 'breath'\n");
+        assert_eq!(talk("restore ya\n", &c, &last, &s, &br), "ERR\nSobran argumentos: 'ya'\n");
     }
 }

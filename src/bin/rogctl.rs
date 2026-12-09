@@ -1,14 +1,11 @@
 use std::fs::File;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
 
 use rog_g614::hid::aura::{probe_lamparray, probe_lamparray_leds};
 use rog_g614::hid::raw::discover_asus_hid;
 use rog_g614::input::evdev::{discover_asus_inputs, read_event, EV_KEY};
-use rog_g614::protocol::{execute_command, format_status, DEFAULT_SOCKET};
+use rog_g614::protocol::{client, format_status, Command};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,29 +37,31 @@ fn main() {
         _ => {}
     }
 
+    let cmd = Command::parse(&args.join(" ")).unwrap_or_else(|err| {
+        eprintln!("Error: {err}");
+        std::process::exit(1);
+    });
+
     // Intentar primero hablar con el daemon `rog-g614d` por Unix socket.
-    if let Ok(mut stream) = UnixStream::connect(DEFAULT_SOCKET) {
-        // Sin timeout, un daemon ocupado o colgado dejaba a rogctl (y al hook de resume) esperando para siempre.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let cmd_line = format!("{}\n", args.join(" "));
-        if stream.write_all(cmd_line.as_bytes()).is_ok() {
-            let mut resp = String::new();
-            if stream.read_to_string(&mut resp).is_ok() {
-                if let Some(body) = resp.strip_prefix("OK\n") {
-                    print!("{body}");
-                    return;
-                }
-                if let Some(body) = resp.strip_prefix("ERR\n") {
-                    eprint!("Error: {body}");
-                    std::process::exit(1);
-                }
+    if let Ok(stream) = client::connect() {
+        // Ya conectado, un fallo de transporte no se reintenta en directo: el daemon pudo haberlo aplicado
+        // (p. ej. `profile next` ciclaría dos veces).
+        match client::request(stream, &cmd) {
+            Ok(Ok(body)) => println!("{body}"),
+            Ok(Err(body)) => {
+                eprintln!("Error: {body}");
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!("Error hablando con el daemon: {e}");
+                std::process::exit(1);
             }
         }
+        return;
     }
 
     // Fallback directo (útil al probar con `sudo rogctl ...` sin daemon corriendo).
-    match execute_command(&args) {
+    match cmd.execute() {
         Ok(out) => println!("{out}"),
         Err(err) => {
             eprintln!("Error: {err}");
@@ -187,6 +186,9 @@ USO:
   rogctl aura brightness <0..3>              Brillo teclado directo por HID 0x5a
   rogctl aura color <RRGGBB> [static|breathe|cycle|wave|pulse] [low|med|high] [all|key1..key4|lightbar]
   rogctl aura lamparray <RRGGBB> [0..255]    Color sólido vía HID LampArray (0x59)
-  rogctl aura autonomous <on|off>            Cambia LampArray AutonomousMode (on=Aura 0x5d, off=host)"
+  rogctl aura leds <id:RRGGBB,...>           Color por LED (hasta 8) vía HID LampArray
+  rogctl aura autonomous <on|off>            Cambia LampArray AutonomousMode (on=Aura 0x5d, off=host)
+
+  rogctl restore                             Reaplica límite de carga, curvas y RGB guardados (requiere el daemon)"
     );
 }

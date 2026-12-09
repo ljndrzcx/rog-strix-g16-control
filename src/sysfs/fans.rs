@@ -138,6 +138,11 @@ pub fn parse_curve_spec(channel: FanChannel, spec: &str) -> Result<FanCurve, Str
     })
 }
 
+/// Inverso exacto del `pct -> pwm` de `parse_curve_spec` para pct 0..=100.
+pub fn pwm_to_pct(pwm: u8) -> u8 {
+    ((pwm as u16 * 100 + 127) / 255) as u8
+}
+
 pub fn read_fan_curve(channel: FanChannel) -> io::Result<FanCurve> {
     let hwmon = find_hwmon("asus_custom_fan_curve").ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "hwmon asus_custom_fan_curve no encontrado")

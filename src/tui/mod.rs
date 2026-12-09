@@ -12,6 +12,10 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
+use crate::hid::aura::Rgb;
+use crate::protocol::{Command, MuxMode};
+use crate::sysfs::profile::PlatformProfile;
+
 use self::state::{
     ActiveTab, AppState, AuraTarget, AURA_MODES, AURA_SPEEDS, AURA_ZONES, QUICK_COLORS,
 };
@@ -97,15 +101,15 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
             return;
         }
         KeyCode::Char('1') => {
-            app.set_profile("quiet");
+            app.set_profile(PlatformProfile::Quiet);
             return;
         }
         KeyCode::Char('2') => {
-            app.set_profile("balanced");
+            app.set_profile(PlatformProfile::Balanced);
             return;
         }
         KeyCode::Char('3') => {
-            app.set_profile("performance");
+            app.set_profile(PlatformProfile::Performance);
             return;
         }
         _ => {}
@@ -135,7 +139,7 @@ fn handle_aura_key(app: &mut AppState, key: KeyEvent) {
                 // 'l' aplica LampArray sólido directamente
                 let [r, g, b] = app.global_rgb;
                 app.last_rgb_kind = "lamparray".into();
-                app.run_cmd(&format!("aura lamparray {r:02x}{g:02x}{b:02x} 255"));
+                app.run_cmd(&Command::AuraLampArray { color: Rgb { r, g, b }, intensity: 255 });
             } else {
                 adjust_aura_row(app, 1, rgb_step);
             }
@@ -178,7 +182,7 @@ fn adjust_aura_row(app: &mut AppState, dir: i32, rgb_delta: i16) {
             let next = (app.kbd_brightness as i32 + dir).clamp(0, 3) as u8;
             if next != app.kbd_brightness {
                 app.kbd_brightness = next;
-                app.run_cmd(&format!("aura brightness {next}"));
+                app.run_cmd(&Command::AuraBrightness(next));
             }
         }
         1 => {
@@ -240,26 +244,26 @@ fn handle_power_key(app: &mut AppState, key: KeyEvent) {
         KeyCode::Enter | KeyCode::Char(' ') => match app.power_row {
             0 => {
                 let lim = app.charge_limit;
-                app.run_cmd(&format!("battery limit {lim}"));
+                app.run_cmd(&Command::BatteryLimit(lim));
             }
             1..=5 => {
                 let s = &app.sliders[app.power_row - 1];
-                let cmd = format!("power set {} {}", s.attr, s.value);
+                let cmd = Command::PowerSet { attr: s.attr.to_string(), value: s.value };
                 app.run_cmd(&cmd);
             }
             6 => {
                 app.panel_overdrive = !app.panel_overdrive;
                 let v = if app.panel_overdrive { 1 } else { 0 };
-                app.run_cmd(&format!("power set panel_overdrive {v}"));
+                app.run_cmd(&Command::PowerSet { attr: "panel_overdrive".into(), value: v });
             }
             7 => {
                 app.boot_sound = !app.boot_sound;
                 let v = if app.boot_sound { 1 } else { 0 };
-                app.run_cmd(&format!("power set boot_sound {v}"));
+                app.run_cmd(&Command::PowerSet { attr: "boot_sound".into(), value: v });
             }
             8 => {
-                let mode = if app.gpu_mux_hybrid { "hybrid" } else { "dedicated" };
-                app.run_cmd(&format!("mux set {mode}"));
+                let mode = if app.gpu_mux_hybrid { MuxMode::Hybrid } else { MuxMode::Dedicated };
+                app.run_cmd(&Command::MuxSet(mode));
                 app.refresh_telemetry();
             }
             _ => {}
@@ -313,7 +317,7 @@ fn handle_fans_key(app: &mut AppState, key: KeyEvent) {
         }
         KeyCode::Enter => app.apply_fan_curve(),
         KeyCode::Char('r') => {
-            app.run_cmd("fan auto");
+            app.run_cmd(&Command::FanAuto);
             app.reload_fan_curve();
         }
         _ => {}
@@ -330,7 +334,7 @@ mod tests {
         static SENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn record(cmd: &str) -> Result<String, String> {
+    fn record(cmd: &Command) -> Result<String, String> {
         SENT.with(|s| s.borrow_mut().push(cmd.to_string()));
         Ok(cmd.to_string())
     }
@@ -448,7 +452,7 @@ mod tests {
         a.aura_row = 4;
         key(&mut a, KeyCode::Left);
         assert_eq!(a.global_rgb[2], 0);
-        assert_eq!(a.pending_rgb_cmd.as_deref(), Some(a.aura_cmd().as_str()));
+        assert_eq!(a.pending_rgb_cmd, Some(a.aura_cmd()));
         a.aura_target = AuraTarget::Led(3);
         a.led_rgb[3] = [0, 0, 0];
         a.aura_row = 3;
@@ -496,21 +500,21 @@ mod tests {
         assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec!["aura lamparray ab0102 255".to_string()], "lamparray"));
         assert_eq!(a.global_rgb, [0xab, 0x01, 0x02]);
         key(&mut a, KeyCode::Char('m'));
-        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.leds_cmd()], "leds8"));
+        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.leds_cmd().to_string()], "leds8"));
 
         a.aura_row = 0;
         a.aura_target = AuraTarget::Global;
         key(&mut a, KeyCode::Enter);
-        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.aura_cmd()], "aura"));
+        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.aura_cmd().to_string()], "aura"));
         a.aura_target = AuraTarget::Led(1);
         key(&mut a, KeyCode::Enter);
-        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.leds_cmd()], "leds8"));
+        assert_eq!((sent(), a.last_rgb_kind.as_str()), (vec![a.leds_cmd().to_string()], "leds8"));
 
         a.aura_row = 8;
         a.quick_color_idx = 2;
         key(&mut a, KeyCode::Enter);
         assert_eq!(a.led_rgb[1], QUICK_COLORS[2].1);
-        assert_eq!(a.pending_rgb_cmd.as_deref(), Some(a.leds_cmd().as_str()));
+        assert_eq!(a.pending_rgb_cmd, Some(a.leds_cmd()));
 
         a.preset_slot_idx = 1;
         key(&mut a, KeyCode::Char('s'));

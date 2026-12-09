@@ -1,0 +1,88 @@
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use super::{Command, DEFAULT_SOCKET};
+use crate::sysfs::sys_path;
+
+/// Holgado para `restore` tras suspender; sin timeout un daemon colgado bloqueaba al cliente para siempre.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Conecta con el daemon. Un error aquí significa "no hay daemon": el comando no llegó a enviarse.
+pub fn connect() -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(sys_path(DEFAULT_SOCKET))?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    Ok(stream)
+}
+
+/// Envía `cmd` por una conexión abierta. `Err` = fallo de transporte (el daemon pudo haberlo aplicado);
+/// `Ok(Err(msg))` = el daemon respondió `ERR`.
+pub fn request(mut stream: UnixStream, cmd: &Command) -> io::Result<Result<String, String>> {
+    stream.write_all(format!("{cmd}\n").as_bytes())?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp)?;
+    parse_reply(&resp)
+}
+
+/// `connect` + `request`.
+pub fn send(cmd: &Command) -> io::Result<Result<String, String>> {
+    request(connect()?, cmd)
+}
+
+fn parse_reply(resp: &str) -> io::Result<Result<String, String>> {
+    if let Some(body) = resp.strip_prefix("OK\n") {
+        Ok(Ok(body.trim_end().to_string()))
+    } else if let Some(body) = resp.strip_prefix("ERR\n") {
+        Ok(Err(body.trim_end().to_string()))
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("respuesta inválida del daemon: {resp:?}"),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sysfs::fake::FakeRoot;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+
+    #[test]
+    fn speaks_the_protocol() {
+        let r = FakeRoot::new();
+        assert_eq!(send(&Command::Status).unwrap_err().kind(), io::ErrorKind::NotFound);
+        r.mkdir("/run");
+        let listener = UnixListener::bind(r.path(DEFAULT_SOCKET)).unwrap();
+        let srv = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in ["OK\nhecho\nya\n\n", "ERR\nmal\n", "raro"] {
+                let (s, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&s).read_line(&mut line).unwrap();
+                seen.push(line);
+                (&s).write_all(reply.as_bytes()).unwrap();
+            }
+            seen
+        });
+        assert_eq!(send(&Command::ProfileGet).unwrap(), Ok("hecho\nya".into()));
+        assert_eq!(send(&Command::AuraBrightness(2)).unwrap(), Err("mal".into()));
+        assert_eq!(send(&Command::FanAuto).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(srv.join().unwrap(), ["profile get\n", "aura brightness 2\n", "fan auto\n"]);
+    }
+
+    #[test]
+    fn silent_daemon_times_out_instead_of_hanging() {
+        let r = FakeRoot::new();
+        r.mkdir("/run");
+        let listener = UnixListener::bind(r.path(DEFAULT_SOCKET)).unwrap();
+        let t = std::time::Instant::now();
+        let err = send(&Command::Status).unwrap_err();
+        drop(listener);
+        assert!(matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut), "{err:?}");
+        assert!(t.elapsed() >= TIMEOUT && t.elapsed() < TIMEOUT * 2);
+    }
+}

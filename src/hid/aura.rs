@@ -24,6 +24,16 @@ impl AuraMode {
             _ => None,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Breathe => "breathe",
+            Self::RainbowCycle => "cycle",
+            Self::RainbowWave => "wave",
+            Self::Pulse => "pulse",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +50,14 @@ impl AuraSpeed {
             "med" | "medium" | "normal" => Some(Self::Med),
             "high" | "fast" => Some(Self::High),
             _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Med => "med",
+            Self::High => "high",
         }
     }
 }
@@ -66,6 +84,17 @@ impl AuraZone {
             _ => None,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Key1 => "key1",
+            Self::Key2 => "key2",
+            Self::Key3 => "key3",
+            Self::Key4 => "key4",
+            Self::Lightbar => "lightbar",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +115,13 @@ impl Rgb {
         let g = u8::from_str_radix(&s[2..4], 16).map_err(|_| format!("Hex inválido '{hex}'"))?;
         let b = u8::from_str_radix(&s[4..6], 16).map_err(|_| format!("Hex inválido '{hex}'"))?;
         Ok(Self { r, g, b })
+    }
+}
+
+/// `rrggbb` en minúsculas: la forma que acepta `from_hex` y que viaja por el socket.
+impl std::fmt::Display for Rgb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }
 }
 

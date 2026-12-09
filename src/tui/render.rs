@@ -220,9 +220,9 @@ fn draw_aura_tab(frame: &mut Frame, area: Rect, app: &AppState) {
         sel_row(app.aura_row == 2, "Rojo   (R)", format!("{r:3}  {}", make_bar(r as f32 / 255.0, 18)), Color::Rgb(255, 80, 80)),
         sel_row(app.aura_row == 3, "Verde  (G)", format!("{g:3}  {}", make_bar(g as f32 / 255.0, 18)), Color::Rgb(80, 255, 120)),
         sel_row(app.aura_row == 4, "Azul   (B)", format!("{b:3}  {}", make_bar(b as f32 / 255.0, 18)), Color::Rgb(90, 160, 255)),
-        sel_row(app.aura_row == 5, "Modo Aura", format!("◀ {} ▶", AURA_MODES[app.mode_idx]), FG),
-        sel_row(app.aura_row == 6, "Velocidad", format!("◀ {} ▶", AURA_SPEEDS[app.speed_idx]), FG),
-        sel_row(app.aura_row == 7, "Zona Aura", format!("◀ {} ▶", AURA_ZONES[app.zone_idx]), FG),
+        sel_row(app.aura_row == 5, "Modo Aura", format!("◀ {} ▶", AURA_MODES[app.mode_idx].as_str()), FG),
+        sel_row(app.aura_row == 6, "Velocidad", format!("◀ {} ▶", AURA_SPEEDS[app.speed_idx].as_str()), FG),
+        sel_row(app.aura_row == 7, "Zona Aura", format!("◀ {} ▶", AURA_ZONES[app.zone_idx].as_str()), FG),
         sel_row(
             app.aura_row == 8,
             "Color rápido",

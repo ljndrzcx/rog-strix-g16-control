@@ -1,18 +1,19 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::hid::aura::Rgb;
-use crate::protocol::DEFAULT_SOCKET;
+use crate::hid::aura::{AuraMode, AuraSpeed, AuraZone, Rgb};
+use crate::protocol::{client, Command, DEFAULT_SOCKET};
+use crate::sysfs::profile::PlatformProfile;
 use crate::sysfs::{armoury, battery, fans, profile, sys_path, BoardInfo};
 
-pub const AURA_MODES: &[&str] = &["static", "breathe", "cycle", "wave", "pulse"];
-pub const AURA_SPEEDS: &[&str] = &["low", "med", "high"];
-pub const AURA_ZONES: &[&str] = &["all", "key1", "key2", "key3", "key4", "lightbar"];
+pub const AURA_MODES: &[AuraMode] =
+    &[AuraMode::Static, AuraMode::Breathe, AuraMode::RainbowCycle, AuraMode::RainbowWave, AuraMode::Pulse];
+pub const AURA_SPEEDS: &[AuraSpeed] = &[AuraSpeed::Low, AuraSpeed::Med, AuraSpeed::High];
+pub const AURA_ZONES: &[AuraZone] =
+    &[AuraZone::All, AuraZone::Key1, AuraZone::Key2, AuraZone::Key3, AuraZone::Key4, AuraZone::Lightbar];
 
 /// Nombres físicos verificados en el ASUS ROG Strix G16 (G614PR).
 pub const LED_NAMES: [&str; 8] = [
@@ -142,7 +143,7 @@ pub struct AppState {
     pub presets: [Option<RgbPreset>; 3],
 
     // Throttle de envío RGB en vivo (~65 ms)
-    pub pending_rgb_cmd: Option<String>,
+    pub pending_rgb_cmd: Option<Command>,
     pub last_rgb_sent: Instant,
 
     // --- Tab 2: Potencia, Batería y GPU MUX ---
@@ -161,7 +162,7 @@ pub struct AppState {
     pub fan_points: [(u8, u8); 8], // (temp_c, pct 0..100)
 
     // Seams inyectables para tests (por defecto apuntan al daemon/path real)
-    pub(crate) cmd_runner: fn(&str) -> Result<String, String>,
+    pub(crate) cmd_runner: fn(&Command) -> Result<String, String>,
     pub(crate) presets_path: PathBuf,
 }
 
@@ -274,22 +275,24 @@ impl AppState {
         }
     }
 
-    pub fn aura_cmd(&self) -> String {
+    pub fn aura_cmd(&self) -> Command {
         let [r, g, b] = self.global_rgb;
-        format!(
-            "aura color {:02x}{:02x}{:02x} {} {} {}",
-            r, g, b, AURA_MODES[self.mode_idx], AURA_SPEEDS[self.speed_idx], AURA_ZONES[self.zone_idx]
-        )
+        Command::AuraColor {
+            color: Rgb { r, g, b },
+            mode: AURA_MODES[self.mode_idx],
+            speed: AURA_SPEEDS[self.speed_idx],
+            zone: AURA_ZONES[self.zone_idx],
+        }
     }
 
-    pub fn leds_cmd(&self) -> String {
-        let parts: Vec<String> = self
-            .led_rgb
-            .iter()
-            .enumerate()
-            .map(|(i, [r, g, b])| format!("{i}:{r:02x}{g:02x}{b:02x}"))
-            .collect();
-        format!("aura leds {}", parts.join(","))
+    pub fn leds_cmd(&self) -> Command {
+        Command::AuraLeds(
+            self.led_rgb
+                .iter()
+                .enumerate()
+                .map(|(i, &[r, g, b])| (i as u16, Rgb { r, g, b }))
+                .collect(),
+        )
     }
 
     pub fn schedule_live_rgb(&mut self) {
@@ -316,11 +319,13 @@ impl AppState {
         }
     }
 
-    pub fn run_cmd(&mut self, cmd: &str) {
+    pub fn run_cmd(&mut self, cmd: &Command) {
         match (self.cmd_runner)(cmd) {
             Ok(msg) => {
-                let first = msg.lines().next().unwrap_or(cmd);
-                self.status_msg = format!("✓ {first}");
+                self.status_msg = match msg.lines().next() {
+                    Some(first) => format!("✓ {first}"),
+                    None => format!("✓ {cmd}"),
+                };
                 self.status_is_err = false;
             }
             Err(err) => {
@@ -330,8 +335,8 @@ impl AppState {
         }
     }
 
-    pub fn set_profile(&mut self, name: &str) {
-        self.run_cmd(&format!("profile set {name}"));
+    pub fn set_profile(&mut self, p: PlatformProfile) {
+        self.run_cmd(&Command::ProfileSet(p));
         self.refresh_telemetry();
     }
 
@@ -341,9 +346,9 @@ impl AppState {
         let preset = RgbPreset {
             kind: self.last_rgb_kind.clone(),
             color: format!("#{r:02x}{g:02x}{b:02x}"),
-            mode: AURA_MODES[self.mode_idx].to_string(),
-            speed: AURA_SPEEDS[self.speed_idx].to_string(),
-            zone: AURA_ZONES[self.zone_idx].to_string(),
+            mode: AURA_MODES[self.mode_idx].as_str().to_string(),
+            speed: AURA_SPEEDS[self.speed_idx].as_str().to_string(),
+            zone: AURA_ZONES[self.zone_idx].as_str().to_string(),
             leds: self
                 .led_rgb
                 .iter()
@@ -380,13 +385,13 @@ impl AppState {
                 }
             }
         }
-        if let Some(idx) = AURA_MODES.iter().position(|&m| m == preset.mode) {
+        if let Some(idx) = AURA_MODES.iter().position(|m| m.as_str() == preset.mode) {
             self.mode_idx = idx;
         }
-        if let Some(idx) = AURA_SPEEDS.iter().position(|&s| s == preset.speed) {
+        if let Some(idx) = AURA_SPEEDS.iter().position(|s| s.as_str() == preset.speed) {
             self.speed_idx = idx;
         }
-        if let Some(idx) = AURA_ZONES.iter().position(|&z| z == preset.zone) {
+        if let Some(idx) = AURA_ZONES.iter().position(|z| z.as_str() == preset.zone) {
             self.zone_idx = idx;
         }
         self.last_rgb_kind = preset.kind.clone();
@@ -397,7 +402,7 @@ impl AppState {
             }
             "lamparray" => {
                 let [r, g, b] = self.global_rgb;
-                self.run_cmd(&format!("aura lamparray {r:02x}{g:02x}{b:02x} 255"));
+                self.run_cmd(&Command::AuraLampArray { color: Rgb { r, g, b }, intensity: 255 });
             }
             _ => {
                 let cmd = self.aura_cmd();
@@ -427,15 +432,20 @@ impl AppState {
     }
 
     pub fn apply_fan_curve(&mut self) {
-        let cmd = format!("fan set {} {}", self.fan_channel().label(), self.fan_curve_spec());
-        self.run_cmd(&cmd);
+        match fans::parse_curve_spec(self.fan_channel(), &self.fan_curve_spec()) {
+            Ok(curve) => self.run_cmd(&Command::FanSet(curve)),
+            Err(err) => {
+                self.status_msg = format!("✗ {err}");
+                self.status_is_err = true;
+            }
+        }
     }
 
     pub fn apply_all_power(&mut self) {
-        let cmds: Vec<String> = self
+        let cmds: Vec<Command> = self
             .sliders
             .iter()
-            .map(|s| format!("power set {} {}", s.attr, s.value))
+            .map(|s| Command::PowerSet { attr: s.attr.to_string(), value: s.value })
             .collect();
         let mut errs = Vec::new();
         for c in cmds {
@@ -453,24 +463,8 @@ impl AppState {
     }
 }
 
-pub fn send_daemon_cmd(cmd: &str) -> Result<String, String> {
-    let mut stream = UnixStream::connect(sys_path(DEFAULT_SOCKET))
-        .map_err(|e| format!("Daemon no disponible ({e})"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    stream
-        .write_all(format!("{}\n", cmd.trim()).as_bytes())
-        .map_err(|e| e.to_string())?;
-    let mut resp = String::new();
-    stream.read_to_string(&mut resp).map_err(|e| e.to_string())?;
-    let resp = resp.trim();
-    if let Some(body) = resp.strip_prefix("OK") {
-        Ok(body.trim().to_string())
-    } else if let Some(body) = resp.strip_prefix("ERR") {
-        Err(body.trim().to_string())
-    } else {
-        Ok(resp.to_string())
-    }
+pub fn send_daemon_cmd(cmd: &Command) -> Result<String, String> {
+    client::send(cmd).unwrap_or_else(|e| Err(format!("Daemon no disponible ({e})")))
 }
 
 pub fn default_presets_path() -> PathBuf {
@@ -515,8 +509,7 @@ fn read_curve_pct(ch: fans::FanChannel) -> [(u8, u8); 8] {
     };
     let mut out = fallback;
     for (i, pt) in curve.points.iter().enumerate() {
-        let pct = ((pt.pwm as u16 * 100 + 127) / 255) as u8;
-        out[i] = (pt.temp_c, pct);
+        out[i] = (pt.temp_c, fans::pwm_to_pct(pt.pwm));
     }
     out
 }
@@ -567,19 +560,13 @@ mod tests {
         assert_eq!(app.current_rgb(), [0x12, 0x34, 0x56]);
         *app.current_rgb_mut() = [0xab, 0xcd, 0xef];
         assert_eq!(app.global_rgb, [0xab, 0xcd, 0xef]);
-        assert_eq!(
-            app.aura_cmd(),
-            format!(
-                "aura color abcdef {} {} {}",
-                AURA_MODES[1], AURA_SPEEDS[2], AURA_ZONES[1]
-            )
-        );
+        assert_eq!(app.aura_cmd().to_string(), "aura color abcdef breathe high key1");
 
         app.aura_target = AuraTarget::Led(2);
         *app.current_rgb_mut() = [0x10, 0x20, 0x30];
         assert_eq!(app.current_rgb(), [0x10, 0x20, 0x30]);
-        assert!(app.leds_cmd().starts_with("aura leds 0:"));
-        assert!(app.leds_cmd().contains("2:102030"));
+        assert!(app.leds_cmd().to_string().starts_with("aura leds 0:"));
+        assert!(app.leds_cmd().to_string().contains("2:102030"));
     }
 
     #[test]
@@ -589,7 +576,7 @@ mod tests {
         app.aura_target = AuraTarget::Global;
         app.schedule_live_rgb();
         assert_eq!(app.last_rgb_kind, "aura");
-        assert_eq!(app.pending_rgb_cmd.as_deref(), Some(app.aura_cmd().as_str()));
+        assert_eq!(app.pending_rgb_cmd, Some(app.aura_cmd()));
 
         // Within 65ms window: must NOT consume pending_rgb_cmd (no daemon call).
         app.last_rgb_sent = Instant::now();
@@ -599,7 +586,7 @@ mod tests {
         app.aura_target = AuraTarget::Led(0);
         app.schedule_live_rgb();
         assert_eq!(app.last_rgb_kind, "leds8");
-        assert_eq!(app.pending_rgb_cmd.as_deref(), Some(app.leds_cmd().as_str()));
+        assert_eq!(app.pending_rgb_cmd, Some(app.leds_cmd()));
     }
 
     #[test]
@@ -627,10 +614,10 @@ mod tests {
 
     #[test]
     fn mocked_daemon_commands_presets_and_throttle() {
-        fn mock_ok(cmd: &str) -> Result<String, String> {
+        fn mock_ok(cmd: &Command) -> Result<String, String> {
             Ok(format!("RAN:{cmd}"))
         }
-        fn mock_err(_cmd: &str) -> Result<String, String> {
+        fn mock_err(_cmd: &Command) -> Result<String, String> {
             Err("boom".into())
         }
 
@@ -640,17 +627,17 @@ mod tests {
         app.presets_path = tmp.clone();
 
         // run_cmd Ok & Err
-        app.run_cmd("ping");
-        assert_eq!(app.status_msg, "✓ RAN:ping");
+        app.run_cmd(&Command::Status);
+        assert_eq!(app.status_msg, "✓ RAN:status");
         assert!(!app.status_is_err);
         app.cmd_runner = mock_err;
-        app.run_cmd("ping");
+        app.run_cmd(&Command::Status);
         assert_eq!(app.status_msg, "✗ boom");
         assert!(app.status_is_err);
 
         // set_profile, apply_fan_curve, apply_all_power
         app.cmd_runner = mock_ok;
-        app.set_profile("quiet");
+        app.set_profile(PlatformProfile::Quiet);
         assert_eq!(app.status_msg, "✓ RAN:profile set quiet");
 
         app.fan_channel_idx = 0;
@@ -664,6 +651,13 @@ mod tests {
             "✓ RAN:fan set cpu 30:0,45:10,55:25,65:40,75:60,82:75,88:90,93:100"
         );
 
+        // Una curva inválida se rechaza en la TUI, sin llegar al daemon.
+        app.fan_points[1].0 = 25;
+        app.cmd_runner = mock_err;
+        app.apply_fan_curve();
+        assert!(app.status_is_err && app.status_msg.contains("crecientes"), "{}", app.status_msg);
+        app.cmd_runner = mock_ok;
+
         app.apply_all_power();
         assert_eq!(app.status_msg, "✓ Límites CPU/GPU aplicados.");
         assert!(!app.status_is_err);
@@ -674,7 +668,7 @@ mod tests {
 
         // flush_live_rgb_if_due when due (>= 65ms)
         app.cmd_runner = mock_ok;
-        app.pending_rgb_cmd = Some("aura color 112233 static med all".into());
+        app.pending_rgb_cmd = Some(Command::parse("aura color 112233 static med all").unwrap());
         app.last_rgb_sent = Instant::now() - Duration::from_millis(100);
         app.flush_live_rgb_if_due();
         assert!(app.pending_rgb_cmd.is_none());
@@ -711,9 +705,9 @@ mod tests {
         app.presets[1] = Some(RgbPreset {
             kind: "leds8".into(),
             color: "#112233".into(),
-            mode: AURA_MODES[0].into(),
-            speed: AURA_SPEEDS[0].into(),
-            zone: AURA_ZONES[0].into(),
+            mode: AURA_MODES[0].as_str().into(),
+            speed: AURA_SPEEDS[0].as_str().into(),
+            zone: AURA_ZONES[0].as_str().into(),
             leds: vec!["#010203".into(); 8],
         });
         app.load_preset(1);
@@ -724,9 +718,9 @@ mod tests {
         app.presets[2] = Some(RgbPreset {
             kind: "lamparray".into(),
             color: "#abcdef".into(),
-            mode: AURA_MODES[0].into(),
-            speed: AURA_SPEEDS[0].into(),
-            zone: AURA_ZONES[0].into(),
+            mode: AURA_MODES[0].as_str().into(),
+            speed: AURA_SPEEDS[0].as_str().into(),
+            zone: AURA_ZONES[0].as_str().into(),
             leds: vec![],
         });
         app.load_preset(2);
@@ -738,8 +732,6 @@ mod tests {
 mod fs_tests {
     use super::*;
     use crate::sysfs::fake::FakeRoot;
-    use std::os::unix::net::UnixListener;
-    use std::thread;
 
     const ARM: &str = "/sys/class/firmware-attributes/asus-armoury/attributes";
     const CURVE: &str = "/sys/class/hwmon/hwmon5";
@@ -813,27 +805,10 @@ mod fs_tests {
     }
 
     #[test]
-    fn send_daemon_cmd_speaks_the_protocol() {
-        let r = FakeRoot::new();
-        assert!(send_daemon_cmd("status").unwrap_err().starts_with("Daemon no disponible"));
-        r.mkdir("/run");
-        let sock = r.path("/run/rog-g614d.sock");
-        let l = UnixListener::bind(&sock).unwrap();
-        let srv = thread::spawn(move || {
-            let mut got = Vec::new();
-            for reply in ["OK\nhecho\n", "ERR\nmal\n", "raro\n"] {
-                let (mut s, _) = l.accept().unwrap();
-                let mut line = String::new();
-                std::io::BufRead::read_line(&mut std::io::BufReader::new(&s), &mut line).unwrap();
-                got.push(line);
-                s.write_all(reply.as_bytes()).unwrap();
-            }
-            got
-        });
-        assert_eq!(send_daemon_cmd("  profile get "), Ok("hecho".into()));
-        assert_eq!(send_daemon_cmd("x"), Err("mal".into()));
-        assert_eq!(send_daemon_cmd("y"), Ok("raro".into()));
-        assert_eq!(srv.join().unwrap(), ["profile get\n", "x\n", "y\n"]);
+    fn send_daemon_cmd_reports_missing_daemon() {
+        // El protocolo en sí se prueba en `protocol::client`; aquí solo el mensaje que ve la TUI.
+        let _r = FakeRoot::new();
+        assert!(send_daemon_cmd(&Command::Status).unwrap_err().starts_with("Daemon no disponible"));
     }
 
     #[test]

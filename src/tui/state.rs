@@ -158,12 +158,17 @@ pub struct AppState {
     pub fan_channel_idx: usize, // 0=cpu, 1=gpu, 2=mid
     pub fan_point_idx: usize,   // 0..8
     pub fan_points: [(u8, u8); 8], // (temp_c, pct 0..100)
+
+    // Seams inyectables para tests (por defecto apuntan al daemon/path real)
+    pub(crate) cmd_runner: fn(&str) -> Result<String, String>,
+    pub(crate) presets_path: PathBuf,
 }
 
 impl AppState {
     pub fn new() -> Self {
         let board = BoardInfo::read();
-        let presets = load_presets(&default_presets_path());
+        let presets_path = default_presets_path();
+        let presets = load_presets(&presets_path);
 
         let mut sliders = vec![
             PowerSlider { attr: "ppt_pl1_spl", label: "CPU PL1 (SPL)", unit: "W", value: 120, min: 30, max: 120, step: 5 },
@@ -225,6 +230,8 @@ impl AppState {
             fan_channel_idx: 0,
             fan_point_idx: 0,
             fan_points,
+            cmd_runner: send_daemon_cmd,
+            presets_path,
         };
         app.refresh_telemetry();
         app
@@ -309,7 +316,7 @@ impl AppState {
     }
 
     pub fn run_cmd(&mut self, cmd: &str) {
-        match send_daemon_cmd(cmd) {
+        match (self.cmd_runner)(cmd) {
             Ok(msg) => {
                 let first = msg.lines().next().unwrap_or(cmd);
                 self.status_msg = format!("✓ {first}");
@@ -343,7 +350,7 @@ impl AppState {
                 .collect(),
         };
         self.presets[slot] = Some(preset);
-        match save_presets(&self.presets, &default_presets_path()) {
+        match save_presets(&self.presets, &self.presets_path) {
             Ok(()) => {
                 self.status_msg = format!("✓ Preset {} guardado ({}).", slot + 1, self.last_rgb_kind);
                 self.status_is_err = false;
@@ -431,7 +438,7 @@ impl AppState {
             .collect();
         let mut errs = Vec::new();
         for c in cmds {
-            if let Err(e) = send_daemon_cmd(&c) {
+            if let Err(e) = (self.cmd_runner)(&c) {
                 errs.push(e);
             }
         }
@@ -544,5 +551,191 @@ mod tests {
         let _ = fs::remove_file(&tmp);
         assert_eq!(loaded[0], slots[0]);
         assert!(loaded[1].is_none());
+    }
+
+    #[test]
+    fn parse_hex_rgb_valid_and_invalid_boundaries() {
+        assert_eq!(parse_hex_rgb("#ff0033"), Some([255, 0, 51]));
+        assert_eq!(parse_hex_rgb("  010203 \n"), Some([1, 2, 3]));
+        assert_eq!(parse_hex_rgb("#fff"), None);
+        assert_eq!(parse_hex_rgb("#1234567"), None);
+        assert_eq!(parse_hex_rgb("zzzzzz"), None);
+    }
+
+    #[test]
+    fn rgb_targets_and_command_formatters() {
+        let mut app = AppState::new();
+        app.global_rgb = [0x12, 0x34, 0x56];
+        app.mode_idx = 1;
+        app.speed_idx = 2;
+        app.zone_idx = 1;
+        app.aura_target = AuraTarget::Global;
+        assert_eq!(app.current_rgb(), [0x12, 0x34, 0x56]);
+        *app.current_rgb_mut() = [0xab, 0xcd, 0xef];
+        assert_eq!(app.global_rgb, [0xab, 0xcd, 0xef]);
+        assert_eq!(
+            app.aura_cmd(),
+            format!(
+                "aura color abcdef {} {} {}",
+                AURA_MODES[1], AURA_SPEEDS[2], AURA_ZONES[1]
+            )
+        );
+
+        app.aura_target = AuraTarget::Led(2);
+        *app.current_rgb_mut() = [0x10, 0x20, 0x30];
+        assert_eq!(app.current_rgb(), [0x10, 0x20, 0x30]);
+        assert!(app.leds_cmd().starts_with("aura leds 0:"));
+        assert!(app.leds_cmd().contains("2:102030"));
+    }
+
+    #[test]
+    fn schedule_live_rgb_and_throttle_guard() {
+        let mut app = AppState::new();
+        app.global_rgb = [0x11, 0x22, 0x33];
+        app.aura_target = AuraTarget::Global;
+        app.schedule_live_rgb();
+        assert_eq!(app.last_rgb_kind, "aura");
+        assert_eq!(app.pending_rgb_cmd.as_deref(), Some(app.aura_cmd().as_str()));
+
+        // Within 65ms window: must NOT consume pending_rgb_cmd (no daemon call).
+        app.last_rgb_sent = Instant::now();
+        app.flush_live_rgb_if_due();
+        assert!(app.pending_rgb_cmd.is_some());
+
+        app.aura_target = AuraTarget::Led(0);
+        app.schedule_live_rgb();
+        assert_eq!(app.last_rgb_kind, "leds8");
+        assert_eq!(app.pending_rgb_cmd.as_deref(), Some(app.leds_cmd().as_str()));
+    }
+
+    #[test]
+    fn fan_channel_curve_spec_and_presets_path() {
+        let mut app = AppState::new();
+        app.fan_channel_idx = 0;
+        assert_eq!(app.fan_channel().label(), "cpu");
+        app.fan_channel_idx = 1;
+        assert_eq!(app.fan_channel().label(), "gpu");
+        app.fan_channel_idx = 2;
+        assert_eq!(app.fan_channel().label(), "mid");
+
+        app.fan_points = [
+            (30, 0), (45, 10), (55, 25), (65, 40),
+            (75, 60), (82, 75), (88, 90), (93, 100),
+        ];
+        assert_eq!(
+            app.fan_curve_spec(),
+            "30:0,45:10,55:25,65:40,75:60,82:75,88:90,93:100"
+        );
+
+        let path = default_presets_path();
+        assert!(path.ends_with(".config/rog-g614/rgb_presets.json"));
+    }
+
+    #[test]
+    fn mocked_daemon_commands_presets_and_throttle() {
+        fn mock_ok(cmd: &str) -> Result<String, String> {
+            Ok(format!("RAN:{cmd}"))
+        }
+        fn mock_err(_cmd: &str) -> Result<String, String> {
+            Err("boom".into())
+        }
+
+        let mut app = AppState::new();
+        app.cmd_runner = mock_ok;
+        let tmp = std::env::temp_dir().join("rog_g614_tui_state_save_test.json");
+        app.presets_path = tmp.clone();
+
+        // run_cmd Ok & Err
+        app.run_cmd("ping");
+        assert_eq!(app.status_msg, "✓ RAN:ping");
+        assert!(!app.status_is_err);
+        app.cmd_runner = mock_err;
+        app.run_cmd("ping");
+        assert_eq!(app.status_msg, "✗ boom");
+        assert!(app.status_is_err);
+
+        // set_profile, apply_fan_curve, apply_all_power
+        app.cmd_runner = mock_ok;
+        app.set_profile("quiet");
+        assert_eq!(app.status_msg, "✓ RAN:profile set quiet");
+
+        app.fan_channel_idx = 0;
+        app.fan_points = [
+            (30, 0), (45, 10), (55, 25), (65, 40),
+            (75, 60), (82, 75), (88, 90), (93, 100),
+        ];
+        app.apply_fan_curve();
+        assert_eq!(
+            app.status_msg,
+            "✓ RAN:fan set cpu 30:0,45:10,55:25,65:40,75:60,82:75,88:90,93:100"
+        );
+
+        app.apply_all_power();
+        assert_eq!(app.status_msg, "✓ Límites CPU/GPU aplicados.");
+        assert!(!app.status_is_err);
+        app.cmd_runner = mock_err;
+        app.apply_all_power();
+        assert_eq!(app.status_msg, "✗ boom");
+        assert!(app.status_is_err);
+
+        // flush_live_rgb_if_due when due (>= 65ms)
+        app.cmd_runner = mock_ok;
+        app.pending_rgb_cmd = Some("aura color 112233 static med all".into());
+        app.last_rgb_sent = Instant::now() - Duration::from_millis(100);
+        app.flush_live_rgb_if_due();
+        assert!(app.pending_rgb_cmd.is_none());
+        assert_eq!(app.status_msg, "✓ RAN:aura color 112233 static med all");
+
+        // save_preset + load_preset (empty, aura, leds8, lamparray)
+        app.presets = [None, None, None];
+        app.load_preset(0);
+        assert!(app.status_msg.contains("Preset 1 vacío"));
+
+        app.global_rgb = [0x12, 0x34, 0x56];
+        app.mode_idx = 1;
+        app.speed_idx = 2;
+        app.zone_idx = 1;
+        app.last_rgb_kind = "aura".into();
+        app.save_preset(0);
+        assert!(app.status_msg.contains("Preset 1 guardado"));
+        assert!(tmp.exists());
+        let _ = fs::remove_file(&tmp);
+
+        // Mutate state then restore via load_preset("aura")
+        app.global_rgb = [0, 0, 0];
+        app.mode_idx = 0;
+        app.speed_idx = 0;
+        app.zone_idx = 0;
+        app.load_preset(0);
+        assert_eq!(app.global_rgb, [0x12, 0x34, 0x56]);
+        assert_eq!(app.mode_idx, 1);
+        assert_eq!(app.speed_idx, 2);
+        assert_eq!(app.zone_idx, 1);
+        assert!(app.status_msg.starts_with("✓ RAN:aura color 123456"));
+
+        // load_preset("leds8")
+        app.presets[1] = Some(RgbPreset {
+            kind: "leds8".into(),
+            color: "#112233".into(),
+            mode: AURA_MODES[0].into(),
+            speed: AURA_SPEEDS[0].into(),
+            zone: AURA_ZONES[0].into(),
+            leds: vec!["#010203".into(); 8],
+        });
+        app.load_preset(1);
+        assert_eq!(app.led_rgb[0], [1, 2, 3]);
+        assert!(app.status_msg.starts_with("✓ RAN:aura leds 0:010203"));
+
+        // load_preset("lamparray")
+        app.presets[2] = Some(RgbPreset {
+            kind: "lamparray".into(),
+            color: "#abcdef".into(),
+            mode: AURA_MODES[0].into(),
+            speed: AURA_SPEEDS[0].into(),
+            zone: AURA_ZONES[0].into(),
+            leds: vec![],
+        });
+        app.load_preset(2);
+        assert_eq!(app.status_msg, "✓ RAN:aura lamparray abcdef 255");
     }
 }

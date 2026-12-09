@@ -514,6 +514,190 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
+    fn render_to_buf(app: &AppState) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(110, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn buf_to_string(buf: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn find_cell_fg(buf: &ratatui::buffer::Buffer, needle: &str) -> Option<Color> {
+        for y in 0..buf.area.height {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(byte_idx) = row.find(needle) {
+                let col_x = row[..byte_idx].chars().count() as u16;
+                return Some(buf[(col_x, y)].fg);
+            }
+        }
+        None
+    }
+
+    fn find_cell_bg(buf: &ratatui::buffer::Buffer, needle: &str) -> Option<Color> {
+        for y in 0..buf.area.height {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(byte_idx) = row.find(needle) {
+                let col_x = row[..byte_idx].chars().count() as u16;
+                return Some(buf[(col_x, y)].bg);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn make_bar_and_sel_row_exact_outputs() {
+        assert_eq!(make_bar(0.0, 10), "░░░░░░░░░░");
+        assert_eq!(make_bar(0.5, 10), "█████░░░░░");
+        assert_eq!(make_bar(1.0, 10), "██████████");
+        assert_eq!(make_bar(-0.5, 4), "░░░░");
+        assert_eq!(make_bar(1.5, 4), "████");
+
+        let s = sel_row(true, "Test", "Val".into(), OK);
+        let u = sel_row(false, "Test", "Val".into(), OK);
+        assert!(s.to_string().starts_with(" ▶ Test"));
+        assert!(u.to_string().starts_with("   Test"));
+    }
+
+    #[test]
+    fn renders_telemetry_thresholds_and_fan_bars() {
+        let mut app = AppState::new();
+        app.cpu_temp = Some(85.0);
+        app.fan_rpms = [Some(3000), Some(6000), Some(0)];
+        app.active_profile = "performance".into();
+        app.status_msg = "OK_TEST".into();
+
+        let buf = render_to_buf(&app);
+        let txt = buf_to_string(&buf);
+        assert!(txt.contains("CPU TEMP"));
+        assert!(txt.contains("85.0°C"));
+        assert_eq!(find_cell_fg(&buf, "85.0°C"), Some(ACCENT));
+        assert!(txt.contains("3000 RPM"));
+        assert!(txt.contains("6000 RPM"));
+        assert!(txt.contains("0 RPM"));
+        assert!(txt.contains("██████░░░░░░")); // 3000/6000 = 0.5 of width 12
+        assert!(txt.contains("OK_TEST"));
+        assert!(txt.contains("q: salir"));
+        assert_eq!(find_cell_bg(&buf, "[3] Turbo"), Some(ACCENT));
+        assert_eq!(find_cell_fg(&buf, "[1] Silencioso"), Some(MUTED));
+
+        // Boundary 70.0°C -> WARN; 69.9°C -> OK
+        app.cpu_temp = Some(70.0);
+        let buf_warn = render_to_buf(&app);
+        assert_eq!(find_cell_fg(&buf_warn, "70.0°C"), Some(WARN));
+
+        app.cpu_temp = Some(69.9);
+        let buf_ok = render_to_buf(&app);
+        assert_eq!(find_cell_fg(&buf_ok, "69.9°C"), Some(OK));
+
+        // Header + cpu_temp / 100.0 bar (isolated from fan bars)
+        app.cpu_temp = Some(50.0);
+        app.fan_rpms = [None, None, None];
+        app.daemon_online = true;
+        let buf_half = render_to_buf(&app);
+        let txt_half = buf_to_string(&buf_half);
+        assert!(txt_half.contains("ROG STRIX G16"));
+        assert!(txt_half.contains("DAEMON OK"));
+        assert!(txt_half.contains("██████░░░░░░"));
+    }
+
+    #[test]
+    fn renders_aura_tab_leds_and_presets() {
+        let mut app = AppState::new();
+        app.tab = ActiveTab::Aura;
+        app.global_rgb = [0xff, 0x00, 0x33];
+        app.aura_target = AuraTarget::Led(0);
+        app.led_rgb[0] = [200, 200, 1]; // sum = 401 > 400 -> dark fg
+        app.led_rgb[1] = [200, 200, 0]; // sum = 400 <= 400 -> White fg
+        app.preset_slot_idx = 0;
+        app.presets[0] = Some(crate::tui::state::RgbPreset {
+            kind: "leds8".into(),
+            color: "#ff0033".into(),
+            mode: "static".into(),
+            speed: "med".into(),
+            zone: "all".into(),
+            leds: vec!["#ff0033".into(); 8],
+        });
+        app.presets[1] = Some(crate::tui::state::RgbPreset {
+            kind: "aura".into(),
+            color: "#00ff00".into(),
+            mode: "breathe".into(),
+            speed: "med".into(),
+            zone: "all".into(),
+            leds: vec!["#00ff00".into(); 8],
+        });
+        app.presets[2] = Some(crate::tui::state::RgbPreset {
+            kind: "leds8".into(),
+            color: "#112233".into(),
+            mode: "pulse".into(),
+            speed: "med".into(),
+            zone: "all".into(),
+            leds: vec!["#112233".into(); 3], // < 4: must fall back to color (mode)
+        });
+
+        let buf = render_to_buf(&app);
+        let txt = buf_to_string(&buf);
+        assert!(txt.contains("VISTA PREVIA TRUECOLOR"));
+        assert!(txt.contains("▶ Slot 1:"));
+        assert!(txt.contains(" 8 LEDs"));
+        assert!(txt.contains("#00ff00 (breathe)"));
+        assert!(txt.contains("#112233 (pulse)"));
+
+        let s0 = LED_SHORT[0].trim();
+        let s1 = LED_SHORT[1].trim();
+        assert!(txt.contains(&format!("[{s0}]")));
+        assert_eq!(find_cell_fg(&buf, &format!("[{s0}]")), Some(Color::Rgb(15, 18, 25)));
+        assert_eq!(find_cell_fg(&buf, &format!(" {s1} ")), Some(Color::White));
+    }
+
+    #[test]
+    fn renders_power_and_fans_tabs_selections_and_bars() {
+        let mut app = AppState::new();
+        app.tab = ActiveTab::Power;
+        app.charge_limit = 100; // full bar, so only sliders[0] produces 50% bar
+        app.sliders[0].value = 75; // (75-30)/(120-30) = 45/90 = 0.5 -> 10 filled of 20
+        for s in app.sliders.iter_mut().skip(1) {
+            s.value = s.min;
+        }
+        app.pending_reboot = true;
+
+        let expected = [
+            (0usize, " ▶ Límite batería"),
+            (1, " ▶ CPU PL1 (SPL)"),
+            (2, " ▶ CPU PL2 (SPPT)"),
+            (6, " ▶ Panel Overdrive"),
+            (7, " ▶ Boot Sound"),
+            (8, " ▶ GPU MUX (reboot)"),
+        ];
+        for (row, marker) in expected {
+            app.power_row = row;
+            let buf = render_to_buf(&app);
+            let txt = buf_to_string(&buf);
+            assert!(txt.contains("POTENCIA, BATERÍA Y GPU MUX"));
+            assert!(txt.contains("pending_reboot=1"));
+            assert!(txt.contains("██████████░░░░░░░░░░"), "slider 0 bar missing for row {row}");
+            assert!(txt.contains(marker), "expected '{marker}' for power_row={row}");
+        }
+
+        app.tab = ActiveTab::Fans;
+        app.fan_channel_idx = 1;
+        app.fan_point_idx = 1;
+        let buf = render_to_buf(&app);
+        let txt = buf_to_string(&buf);
+        assert!(txt.contains("CURVA VENTILADOR: GPU"));
+        assert_eq!(find_cell_bg(&buf, "P2:"), Some(ACCENT));
+        assert_ne!(find_cell_bg(&buf, "P1:"), Some(ACCENT));
+    }
+
     #[test]
     fn renders_all_three_tabs_without_panic() {
         let backend = TestBackend::new(100, 30);

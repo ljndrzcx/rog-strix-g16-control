@@ -35,10 +35,16 @@ pub fn run_tui() -> io::Result<()> {
     }));
 
     enable_raw_mode()?;
+    // From here on every error must undo raw mode (and the alternate screen) before returning.
+    let undo = |e: io::Error| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        e
+    };
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen).map_err(undo)?;
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = Terminal::new(backend).map_err(undo)?;
 
     let mut app = AppState::new();
     let mut last_telemetry = Instant::now();

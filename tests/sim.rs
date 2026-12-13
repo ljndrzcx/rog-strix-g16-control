@@ -175,7 +175,7 @@ fn g614pr_daemon_and_cli_on_fake_hardware() {
     // `fan auto` y `rules`: OK o "no soportado", nunca pánico ni cuelgue.
     for args in [&["fan", "auto"][..], &["rules"][..]] {
         let (ok, _, err) = d.ctl(args);
-        assert!(ok || err.contains("no soportado"), "{args:?}: {err}");
+        assert!(ok || err.contains("not supported"), "{args:?}: {err}");
     }
 
     // Cargador desenchufado: el sondeo (cada 3 s) aplica el perfil de batería.
@@ -201,7 +201,7 @@ fn empty_root_runs_without_capabilities() {
     let (ok, caps, _) = d.ctl(&["caps"]);
     assert!(ok && caps.contains("board=unknown") && caps.contains("profiles=\n"), "{caps}");
     let (ok, _, err) = d.ctl(&["profile", "set", "quiet"]);
-    assert!(!ok && err.contains("no soportado"), "{err}");
+    assert!(!ok && err.contains("not supported"), "{err}");
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn doctor_reads_the_fake_kernel_not_the_real_one() {
     let root = fake_root(&tmp, Some("G614PR"));
     fs::write(root.join("proc/sys/kernel/osrelease"), "5.4.0-fake\n").unwrap();
     let (_, out, _) = run_ctl(&root, None, &["doctor"]);
-    assert!(out.contains("kernel 5.4.0-fake es anterior"), "{out}");
+    assert!(out.contains("kernel 5.4.0-fake is older"), "{out}");
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn probe_dump_roundtrips_as_a_sys_root() {
     let root = fake_root(&tmp, Some("G614PR"));
     let dump = tmp.join("dump");
     let (ok, out, err) = run_ctl(&root, None, &["probe", "--dump", dump.to_str().unwrap()]);
-    assert!(ok && out.contains("archivos copiados"), "{out}{err}");
+    assert!(ok && out.contains("files copied"), "{out}{err}");
     let (_, a, _) = run_ctl(&root, None, &["caps"]);
     let (_, b, _) = run_ctl(&dump, None, &["caps"]);
     assert_eq!(a, b);

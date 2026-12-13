@@ -94,7 +94,7 @@ impl Command {
                 Some("set") => {
                     let raw = t.next().ok_or("Uso: profile set <quiet|balanced|performance>")?;
                     Self::ProfileSet(
-                        PlatformProfile::from_str(raw).ok_or_else(|| format!("Perfil inválido '{raw}'"))?,
+                        PlatformProfile::from_str(raw).ok_or_else(|| format!("Invalid profile '{raw}'"))?,
                     )
                 }
                 Some(other) => return Err(format!("Subcomando profile desconocido: {other}")),
@@ -214,7 +214,7 @@ impl Command {
     pub fn execute(&self) -> Result<String, String> {
         // Un nodo ausente en sysfs/hidraw casi siempre es hardware que este modelo no tiene.
         let e = |err: std::io::Error| match err.kind() {
-            std::io::ErrorKind::NotFound => format!("no soportado en este equipo ({err})"),
+            std::io::ErrorKind::NotFound => format!("not supported on this machine ({err})"),
             _ => err.to_string(),
         };
         match self {
@@ -508,7 +508,7 @@ mod tests {
         run("profile set turbo").unwrap();
         assert_eq!(r.read(&format!("{CURVE}/pwm3_enable")), "1\n");
         assert_eq!(run("profile set"), Err("Uso: profile set <quiet|balanced|performance>".into()));
-        assert_eq!(run("profile set max"), Err("Perfil inválido 'max'".into()));
+        assert_eq!(run("profile set max"), Err("Invalid profile 'max'".into()));
         assert_eq!(run("profile foo"), Err("Subcomando profile desconocido: foo".into()));
         let _bare = FakeRoot::new();
         assert!(run("profile get").is_err());

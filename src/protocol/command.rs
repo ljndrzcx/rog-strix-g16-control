@@ -10,7 +10,7 @@ use crate::sysfs::{armoury, battery, fans, profile};
 
 const USO_POWER_SET: &str = "Uso: power set <atributo de asus-armoury, ver `rogctl caps`> <valor>";
 const USO_FAN: &str = "Uso: fan auto | fan set <cpu|gpu|mid> <t1:p1,...,t8:p8>";
-const USO_AURA: &str = "Uso: aura brightness <0..3> | aura color <RRGGBB> [modo] [vel] [zona] | aura lamparray <RRGGBB> | aura leds <id:RRGGBB,...> | aura autonomous <on|off>";
+const USO_AURA: &str = "Uso: aura brightness <0..3> | aura color <RRGGBB> [modo] [vel] [zona] | aura lamparray <RRGGBB> [intensidad 0..255] | aura leds <id:RRGGBB,...> | aura autonomous <on|off>";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MuxMode {

@@ -22,11 +22,11 @@ use self::state::{
     ActiveTab, AppState, AuraTarget, AURA_MODES, AURA_SPEEDS, AURA_ZONES, QUICK_COLORS,
 };
 
-/// Cada cuánto se consulta `rules` al daemon (no en cada frame).
+/// How often `rules` is queried from the daemon (not on every frame).
 const RULE_POLL: Duration = Duration::from_secs(5);
 
 pub fn run_tui() -> io::Result<()> {
-    // Restaurar terminal incluso ante panic.
+    // Restore the terminal even on panic.
     let orig_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
@@ -88,7 +88,7 @@ pub fn run_tui() -> io::Result<()> {
 }
 
 fn handle_key(app: &mut AppState, key: KeyEvent) {
-    // Atajos globales
+    // Global shortcuts
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => {
             app.should_quit = true;
@@ -146,7 +146,7 @@ fn handle_aura_key(app: &mut AppState, key: KeyEvent) {
         KeyCode::Left | KeyCode::Char('h') => adjust_aura_row(app, -1, -rgb_step),
         KeyCode::Right | KeyCode::Char('l') if app.aura_row != 10 => {
             if key.code == KeyCode::Char('l') {
-                // 'l' aplica LampArray sólido directamente
+                // 'l' applies a solid LampArray directly
                 let [r, g, b] = app.global_rgb;
                 app.last_rgb_kind = "lamparray".into();
                 app.run_cmd(&Command::AuraLampArray { color: Rgb { r, g, b }, intensity: 255 });
@@ -196,7 +196,7 @@ fn adjust_aura_row(app: &mut AppState, dir: i32, rgb_delta: i16) {
             }
         }
         1 => {
-            // Ciclar Global -> LED 0..7 -> Global
+            // Cycle Global -> LED 0..7 -> Global
             let cur: i32 = match app.aura_target {
                 AuraTarget::Global => 0,
                 AuraTarget::Led(i) => (i as i32) + 1,
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(a.tab, ActiveTab::Power);
         key(&mut a, KeyCode::BackTab);
         key(&mut a, KeyCode::BackTab);
-        assert_eq!(a.tab, ActiveTab::Monitor, "Aura -> Monitor al retroceder (la ronda incluye Monitor)");
+        assert_eq!(a.tab, ActiveTab::Monitor, "Aura -> Monitor when going back (the cycle includes Monitor)");
         for (f, t) in [(2, ActiveTab::Power), (3, ActiveTab::Fans), (1, ActiveTab::Aura)] {
             key(&mut a, KeyCode::F(f));
             assert_eq!(a.tab, t);
@@ -482,7 +482,7 @@ mod tests {
             let before = [a.mode_idx, a.speed_idx, a.zone_idx][get];
             key(&mut a, KeyCode::Left);
             let n = [AURA_MODES.len(), AURA_SPEEDS.len(), AURA_ZONES.len()][get];
-            assert_eq!([a.mode_idx, a.speed_idx, a.zone_idx][get], (before + n - 1) % n, "fila {row}");
+            assert_eq!([a.mode_idx, a.speed_idx, a.zone_idx][get], (before + n - 1) % n, "row {row}");
             assert_eq!(a.aura_target, AuraTarget::Global);
             key(&mut a, KeyCode::Right);
             assert_eq!([a.mode_idx, a.speed_idx, a.zone_idx][get], before);
@@ -656,7 +656,7 @@ mod tests {
         assert_eq!(sent(), [format!("fan set cpu {}", a.fan_curve_spec())]);
         key(&mut a, KeyCode::Char('f'));
         assert_eq!(a.fan_channel_idx, 1);
-        assert_eq!(a.fan_points[0], (30, 0), "recarga la curva (fallback sin hwmon)");
+        assert_eq!(a.fan_points[0], (30, 0), "reloads the curve (fallback without hwmon)");
         key(&mut a, KeyCode::Char('f'));
         key(&mut a, KeyCode::Char('f'));
         assert_eq!(a.fan_channel_idx, 0);

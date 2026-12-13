@@ -6,15 +6,15 @@ use std::time::Duration;
 use super::{Command, DEFAULT_SOCKET};
 use crate::sysfs::sys_path;
 
-/// Holgado para `restore` tras suspender; sin timeout un daemon colgado bloqueaba al cliente para siempre.
+/// Generous enough for `restore` after suspend; without a timeout a hung daemon blocked the client forever.
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Conecta con el daemon. Un error aquí significa "no hay daemon": el comando no llegó a enviarse.
+/// Connects to the daemon. An error here means "no daemon": the command was never sent.
 pub fn connect() -> io::Result<UnixStream> {
     connect_to(&sys_path(DEFAULT_SOCKET))
 }
 
-/// Como `connect`, pero a un socket concreto (`rogctl --socket`, solo pruebas); la ruta se usa tal cual.
+/// Like `connect`, but to a specific socket (`rogctl --socket`, tests only); the path is used as-is.
 pub fn connect_to(path: &Path) -> io::Result<UnixStream> {
     let stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
@@ -22,8 +22,8 @@ pub fn connect_to(path: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-/// Envía `cmd` por una conexión abierta. `Err` = fallo de transporte (el daemon pudo haberlo aplicado);
-/// `Ok(Err(msg))` = el daemon respondió `ERR`.
+/// Sends `cmd` over an open connection. `Err` = transport failure (the daemon may have applied it);
+/// `Ok(Err(msg))` = the daemon replied `ERR`.
 pub fn request(mut stream: UnixStream, cmd: &Command) -> io::Result<Result<String, String>> {
     stream.write_all(format!("{cmd}\n").as_bytes())?;
     let mut resp = String::new();
@@ -44,7 +44,7 @@ fn parse_reply(resp: &str) -> io::Result<Result<String, String>> {
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("respuesta inválida del daemon: {resp:?}"),
+            format!("invalid reply from the daemon: {resp:?}"),
         ))
     }
 }
@@ -65,7 +65,7 @@ mod tests {
         let listener = UnixListener::bind(r.path(DEFAULT_SOCKET)).unwrap();
         let srv = thread::spawn(move || {
             let mut seen = Vec::new();
-            for reply in ["OK\nhecho\nya\n\n", "ERR\nmal\n", "raro"] {
+            for reply in ["OK\ndone\nok\n\n", "ERR\nbad\n", "weird"] {
                 let (s, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 BufReader::new(&s).read_line(&mut line).unwrap();
@@ -74,8 +74,8 @@ mod tests {
             }
             seen
         });
-        assert_eq!(send(&Command::ProfileGet).unwrap(), Ok("hecho\nya".into()));
-        assert_eq!(send(&Command::AuraBrightness(2)).unwrap(), Err("mal".into()));
+        assert_eq!(send(&Command::ProfileGet).unwrap(), Ok("done\nok".into()));
+        assert_eq!(send(&Command::AuraBrightness(2)).unwrap(), Err("bad".into()));
         assert_eq!(send(&Command::FanAuto).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(srv.join().unwrap(), ["profile get\n", "aura brightness 2\n", "fan auto\n"]);
     }

@@ -18,7 +18,7 @@ pub const KEY_F23: u16 = 193;
 pub const KEY_PROG3: u16 = 202;
 pub const KEY_PROG4: u16 = 203;
 
-/// Estructura `struct input_event` de Linux x86_64 (24 bytes).
+/// Linux x86_64 `struct input_event` (24 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct InputEvent {
@@ -65,7 +65,7 @@ pub struct InputDeviceInfo {
     pub is_keyboard: bool,
 }
 
-/// Descubre los nodos `/dev/input/event*` pertenecientes a un N-KEY ASUS (`hid::raw::NKEY_PIDS`) o `Asus WMI hotkeys`.
+/// Discovers the `/dev/input/event*` nodes belonging to an ASUS N-KEY (`hid::raw::NKEY_PIDS`) or `Asus WMI hotkeys`.
 pub fn discover_asus_inputs() -> Vec<InputDeviceInfo> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(sys_path("/sys/class/input")) else {
@@ -92,7 +92,7 @@ pub fn discover_asus_inputs() -> Vec<InputDeviceInfo> {
         if !is_asus_nkey && !is_asus_wmi {
             continue;
         }
-        // El teclado principal del N-KEY expone LEDs (capslock/numlock) o KEY_A en capabilities.
+        // The N-KEY's main keyboard exposes LEDs (capslock/numlock) or KEY_A in capabilities.
         let is_keyboard = is_asus_nkey && dev_dir.join("capabilities/led").exists()
             && fs::read_to_string(dev_dir.join("capabilities/led"))
                 .map(|s| s.trim() != "0")
@@ -126,7 +126,7 @@ pub fn read_event(file: &mut File) -> io::Result<InputEvent> {
     Ok(unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const InputEvent) })
 }
 
-/// Teclado virtual `uinput` para reemitir teclas con Copilot remapeada a `KEY_RIGHTCTRL`.
+/// Virtual `uinput` keyboard to re-emit keys with Copilot remapped to `KEY_RIGHTCTRL`.
 pub struct VirtualKeyboard {
     file: File,
 }
@@ -143,7 +143,7 @@ impl VirtualKeyboard {
             if ioctl(fd, UI_SET_EVBIT, EV_SYN as i32) < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // Habilitar rango estándar de teclas Linux (1..=255)
+            // Enable the standard Linux key range (1..=255)
             for code in 1..=255i32 {
                 if ioctl(fd, UI_SET_KEYBIT, code) < 0 {
                     return Err(io::Error::last_os_error());

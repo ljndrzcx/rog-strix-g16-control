@@ -3,9 +3,9 @@
 let
   cfg = config.services.rogd;
   sleepTargets = [ "suspend.target" "hibernate.target" "hybrid-sleep.target" "suspend-then-hibernate.target" ];
-  # toJSON escapa comillas y barras: un comando con `"` ya no rompe el TOML.
+  # toJSON escapes quotes and backslashes: a command containing `"` no longer breaks the TOML.
   formatList = xs: "[${lib.concatMapStringsSep ", " toString xs}]";
-  # toJSON da cadenas y listas de cadenas válidas en TOML.
+  # toJSON yields strings and string lists that are valid TOML.
   renderRule = r: ''
 
     [[rule]]
@@ -39,90 +39,90 @@ let
 in
 {
   options.services.rogd = {
-    enable = lib.mkEnableOption "Demonio ligero rogd y CLI rogctl para ASUS ROG Strix G16 G614PR";
+    enable = lib.mkEnableOption "the lightweight rogd daemon and rogctl CLI for the ASUS ROG Strix G16 G614PR";
 
     package = lib.mkOption {
       type = lib.types.package;
-      description = "Paquete que provee rogd, rogctl y rog-tui.";
+      description = "Package providing rogd, rogctl and rog-tui.";
     };
 
     socketGroup = lib.mkOption {
       type = lib.types.str;
       default = "wheel";
-      description = "Grupo POSIX con acceso 0660 a /run/rogd.sock.";
+      description = "POSIX group with 0660 access to /run/rogd.sock.";
     };
 
     acProfile = lib.mkOption {
       type = lib.types.enum [ "quiet" "balanced" "performance" ];
       default = "performance";
-      description = "Perfil ACPI cuando el cargador está conectado.";
+      description = "ACPI profile when the charger is plugged in.";
     };
 
     batteryProfile = lib.mkOption {
       type = lib.types.enum [ "quiet" "balanced" "performance" ];
       default = "quiet";
-      description = "Perfil ACPI cuando funciona con batería.";
+      description = "ACPI profile when running on battery.";
     };
 
     chargeLimit = lib.mkOption {
       type = lib.types.ints.between 40 100;
       default = 80;
-      description = "Límite máximo de carga de la batería (%).";
+      description = "Maximum battery charge limit (%).";
     };
 
     remapCopilotToRightCtrl = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Remapear la tecla Copilot (LSuper+LShift+F23) a Right Ctrl vía uinput.";
+      description = "Remap the Copilot key (LSuper+LShift+F23) to Right Ctrl via uinput.";
     };
 
     m4Keycodes = lib.mkOption {
       type = lib.types.listOf lib.types.int;
       default = [ 203 186 ];
-      description = "Keycodes evdev asociados a la tecla M4.";
+      description = "evdev keycodes associated with the M4 key.";
     };
 
     m5Keycodes = lib.mkOption {
       type = lib.types.listOf lib.types.int;
       default = [ 202 148 ];
-      description = "Keycodes evdev asociados a la tecla M5.";
+      description = "evdev keycodes associated with the M5 key.";
     };
 
     m4Action = lib.mkOption {
       type = lib.types.str;
       default = "cycle_profile";
-      description = "Acción al pulsar M4 (cycle_profile, cycle_brightness, none o comando).";
+      description = "Action when M4 is pressed (cycle_profile, cycle_brightness, none or a command).";
     };
 
     m5Action = lib.mkOption {
       type = lib.types.str;
       default = "cycle_brightness";
-      description = "Acción al pulsar M5 (cycle_profile, cycle_brightness, none o comando).";
+      description = "Action when M5 is pressed (cycle_profile, cycle_brightness, none or a command).";
     };
 
     initialAuraColor = lib.mkOption {
       type = lib.types.str;
       default = "";
-      description = "Color RGB hex inicial (ej. 'ff0033'), vacío para no modificar al arranque.";
+      description = "Initial RGB hex color (e.g. 'ff0033'); empty to leave it untouched at startup.";
     };
 
     initialAuraMode = lib.mkOption {
       type = lib.types.enum [ "static" "breathe" "cycle" "wave" "pulse" ];
       default = "static";
-      description = "Modo Aura inicial.";
+      description = "Initial Aura mode.";
     };
 
     initialKeyboardBrightness = lib.mkOption {
       type = lib.types.ints.between 0 3;
       default = 2;
-      description = "Brillo inicial del teclado (0..3) vía HID 0x5a.";
+      description = "Initial keyboard brightness (0..3) via HID 0x5a.";
     };
 
     rules = lib.mkOption {
       default = [ ];
       description = ''
-        Perfiles automáticos (bloques [[rule]]). Condiciones con AND; gana la última regla que
-        coincide y sus acciones se aplican una vez al activarse. El daemon no arranca si alguna es inválida.
+        Automatic profiles ([[rule]] blocks). Conditions are combined with AND; the last matching
+        rule wins and its actions are applied once, when it activates. The daemon does not start if any rule is invalid.
       '';
       example = [
         { name = "juego"; process = [ "steam" ]; actions = [ "profile set performance" ]; }
@@ -132,31 +132,31 @@ in
         options = {
           name = lib.mkOption {
             type = lib.types.strMatching "[a-z0-9_-]+";
-            description = "Nombre de la regla (a-z, 0-9, _ y -).";
+            description = "Rule name (a-z, 0-9, _ and -).";
           };
           ac = lib.mkOption {
             type = lib.types.nullOr lib.types.bool;
             default = null;
-            description = "Condición: cargador conectado (true) o en batería (false).";
+            description = "Condition: charger plugged in (true) or on battery (false).";
           };
           process = lib.mkOption {
             type = lib.types.listOf lib.types.str;
             default = [ ];
-            description = "Condición: corre alguno de estos procesos (nombre exacto de /proc/<pid>/comm, máx. 15 caracteres).";
+            description = "Condition: any of these processes is running (exact name from /proc/<pid>/comm, max 15 characters).";
           };
           cpuTempAbove = lib.mkOption {
             type = lib.types.nullOr (lib.types.ints.between 0 255);
             default = null;
-            description = "Condición: temperatura de CPU (°C) con histéresis.";
+            description = "Condition: CPU temperature (°C) with hysteresis.";
           };
           hysteresis = lib.mkOption {
             type = lib.types.ints.between 0 255;
             default = 5;
-            description = "Grados bajo cpuTempAbove para desactivar la regla.";
+            description = "Degrees below cpuTempAbove at which the rule deactivates.";
           };
           actions = lib.mkOption {
             type = lib.types.listOf lib.types.str;
-            description = "Comandos del protocolo (p. ej. \"profile set performance\"); nunca shell.";
+            description = "Protocol commands (e.g. \"profile set performance\"); never shell.";
           };
         };
       });
@@ -166,7 +166,7 @@ in
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
 
-    # uinput es necesario para reemitir Right Ctrl cuando remapCopilotToRightCtrl = true
+    # uinput is needed to re-emit Right Ctrl when remapCopilotToRightCtrl = true
     boot.kernelModules = lib.mkIf cfg.remapCopilotToRightCtrl [ "uinput" ];
 
     systemd.services.rogd = {
@@ -180,9 +180,9 @@ in
         Restart = "on-failure";
         RestartSec = 2;
 
-        # Mismos ajustes que dist/rogd.service. Sin ProtectKernelTunables, PrivateDevices ni
-        # DevicePolicy=closed: el daemon escribe en /sys (asus-armoury, hwmon, power_supply) y en /dev (hidraw, uinput, input).
-        # Las acciones m4Action/m5Action con `sh -c` heredan este sandbox (sin escritura fuera de ReadWritePaths ni $HOME).
+        # Same settings as dist/rogd.service. No ProtectKernelTunables, PrivateDevices or
+        # DevicePolicy=closed: the daemon writes to /sys (asus-armoury, hwmon, power_supply) and /dev (hidraw, uinput, input).
+        # m4Action/m5Action commands run with `sh -c` inherit this sandbox (no writes outside ReadWritePaths or $HOME).
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = "read-only";
@@ -202,14 +202,14 @@ in
 
     systemd.services.rogd-resume = {
       description = "Restore ROG G614PR RGB, charge limit and custom fan curves after suspend";
-      # post-resume.target no existe en systemd: un oneshot "WantedBy+After" de cada
-      # target de suspensión es el patrón estándar para correr justo al despertar.
+      # post-resume.target does not exist in systemd: a oneshot with "WantedBy+After" on each
+      # sleep target is the standard pattern to run right on wake-up.
       after = sleepTargets ++ [ "rogd.service" ];
       wantedBy = sleepTargets;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${cfg.package}/bin/rogctl restore";
-        # Al salir de s2idle el HID puede tardar en reaparecer: reintenta en vez de fallar.
+        # After leaving s2idle the HID device can take a while to reappear: retry instead of failing.
         Restart = "on-failure";
         RestartSec = 2;
       };

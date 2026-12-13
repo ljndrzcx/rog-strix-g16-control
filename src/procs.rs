@@ -1,18 +1,18 @@
-//! Escaneo de procesos vía `/proc` (sin subprocesos ni `systemctl`).
+//! Process scan via `/proc` (no subprocesses or `systemctl`).
 
 use std::collections::HashSet;
 use std::fs;
 
 use crate::sysfs::sys_path;
 
-/// Nombres `comm` de los procesos vivos (escaneo de `/proc/<pid>/comm`).
+/// `comm` names of live processes (scan of `/proc/<pid>/comm`).
 pub fn scan_comms() -> HashSet<String> {
     let Ok(dir) = fs::read_dir(sys_path("/proc")) else {
         return HashSet::new();
     };
     dir.flatten()
         .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        // Un proceso que muere durante el escaneo simplemente no cuenta.
+        // A process that dies during the scan simply doesn't count.
         .filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
         .map(|c| c.trim_end_matches('\n').to_string())
         .collect()

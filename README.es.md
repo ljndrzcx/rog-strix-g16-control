@@ -16,7 +16,7 @@ Daemon, CLI y TUI ligeros en Rust para controlar portátiles ASUS ROG/TUF en Lin
 
 ## Alcance y requisitos
 
-- **Soporte ROG/TUF por detección de capacidades**: el daemon consulta al kernel qué expone cada equipo y solo habilita eso (`rogctl caps`). Ver [ADR 0005](docs/adr/0005-soporte-rog-tuf-por-capacidades.md).
+- **Soporte ROG/TUF por detección de capacidades**: el daemon consulta al kernel qué expone cada equipo y solo habilita eso (`rogctl caps`). Ver [ADR 0005](docs/adr/0005-capability-based-rog-tuf-support.md).
 - **Hardware probado**: el ASUS ROG Strix G16 (`G614PR`) es actualmente el **único equipo probado**. El resto de portátiles ROG/TUF figuran sin datos hasta que alguien los verifique. Los periféricos externos ASUS (ratones, teclados externos, Ally) se ignoran de forma intencional.
 - **Kernel ≥ 6.19**: necesario para límites de potencia (`PPT`/`TGP`) y MUX de GPU mediante el driver `asus-armoury` en mainline.
 - **No convive con `asusd`**: ambos usan las mismas interfaces de hardware; detén y deshabilita `asusd` antes de iniciar `rogd`.

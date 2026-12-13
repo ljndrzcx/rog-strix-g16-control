@@ -1,133 +1,133 @@
-# Control de portátiles ASUS ROG/TUF
+# ASUS ROG/TUF laptop control
 
-Vocabulario del dominio de este proyecto: energía, ventiladores, iluminación y teclas especiales de portátiles ROG/TUF. Sirve para que el código, la CLI, la TUI y las discusiones usen las mismas palabras para lo mismo.
+Domain vocabulary for this project: power, fans, lighting, and special keys on ROG/TUF laptops. It keeps the code, CLI, TUI, and discussions using the same words for the same things.
 
-## Equipo
+## Machine
 
 **G614PR**:
-El ASUS ROG Strix G16 de referencia: el único modelo probado en hardware real.
-_Evitar_: G16 a secas
+The reference ASUS ROG Strix G16: the only model tested on real hardware.
+_Avoid_: bare "G16"
 
-**Capacidad**:
-Algo que un equipo concreto expone en el kernel y el proyecto puede controlar (perfiles, límite de carga, un ventilador con curva, Aura, LampArray, teclas). Se detecta y no se presupone; `rogctl caps` las lista.
-_Evitar_: feature, soporte (a secas)
+**Capability**:
+A hardware feature a specific machine exposes in the kernel (profiles, charge limit, a fan with a curve, Aura, LampArray, keys). The daemon detects capabilities instead of assuming them; `rogctl caps` lists them.
+_Avoid_: feature, bare "support"
 
 **N-KEY**:
-El controlador USB interno del teclado ROG/TUF (vendor `0b05`, PIDs en `NKEY_PIDS`). Lleva el teclado, Aura y, en algunos modelos, LampArray.
-_Evitar_: teclado ASUS (puede ser uno externo)
+The laptop keyboard's internal USB controller (vendor `0b05`, PIDs in `NKEY_PIDS`). It carries the keyboard, Aura, and, on some models, LampArray.
+_Avoid_: ASUS keyboard (could be an external one)
 
-**No soportado**:
-La respuesta a un comando sobre una capacidad que este equipo no tiene.
+**Not supported**:
+The reply to a command targeting a capability this machine lacks.
 
 **EC**:
-El controlador embebido del portátil, que decide la velocidad de los ventiladores cuando no hay una curva personalizada activa.
-_Evitar_: BIOS, firmware (a secas)
+The laptop's embedded controller, which controls fan speed when no custom curve is active.
+_Avoid_: BIOS, bare "firmware"
 
-## Energía
+## Power
 
-**Perfil**:
-Uno de los tres modos de plataforma: `quiet`, `balanced` o `performance`. La TUI los muestra como Silencioso, Balanceado y Turbo, pero esas son solo etiquetas.
-_Evitar_: silent, turbo, modo de energía, power profile
+**Profile**:
+One of three platform modes: `quiet`, `balanced`, or `performance`. The TUI labels them Quiet, Balanced, and Turbo.
+_Avoid_: silent, turbo, power mode, power profile
 
-**Perfil AC** / **Perfil batería**:
-El perfil que se aplica solo al conectar o desconectar el cargador.
-_Evitar_: perfil de corriente, perfil enchufado
+**AC profile** / **Battery profile**:
+The profile `rogd` applies automatically when you plug in or unplug the charger.
+_Avoid_: plugged profile, current profile
 
-**Regla**:
-Un bloque `[[rule]]` de la config. Sus condiciones (cargador, proceso, temperatura de CPU) se combinan con AND. Cuando una regla pasa a ser la ganadora (la última del archivo que coincide), el daemon aplica una vez sus acciones, que son comandos del protocolo y nunca de shell. Al dejar de coincidir vuelve el perfil AC/batería.
-_Evitar_: automatización, trigger, perfil automático (para la regla en sí)
+**Rule**:
+A `[[rule]]` block in the config. Its conditions (charger, process, CPU temperature) combine with AND. When a rule wins (the last matching one in the file), the daemon applies its actions once; actions are protocol commands, never shell commands. When it stops matching, the AC or battery profile returns.
+_Avoid_: automation, trigger, automatic profile (for the rule itself)
 
-**Límite de carga**:
-El porcentaje máximo (40–100) hasta el que se deja cargar la batería.
-_Evitar_: battery limit, límite de batería, charge mode (es otro ajuste distinto)
+**Charge limit**:
+The maximum percentage (40–100) the battery can charge to.
+_Avoid_: battery limit, charge mode (a different setting)
 
-**Límite de potencia**:
-Un tope que el firmware impone a la CPU o a la GPU: PL1, PL2 o PL3 de la CPU, TGP, Dynamic Boost o la temperatura objetivo de la GPU.
-_Evitar_: slider, atributo, power setting
+**Power limit**:
+A cap the firmware imposes on the CPU or GPU: CPU PL1, PL2, or PL3, TGP, Dynamic Boost, or the GPU target temperature.
+_Avoid_: slider, attribute, power setting
 
-**Modo MUX**:
-Cómo se conecta la pantalla interna a las GPUs: `dedicated` (solo la dGPU) o `hybrid` (la iGPU, con la dGPU bajo demanda). Un cambio de modo no surte efecto hasta reiniciar.
-_Evitar_: GPU switch, modo gráfico
+**MUX mode**:
+How the internal display connects to the GPUs: `dedicated` (dGPU only) or `hybrid` (iGPU, with dGPU on demand). A mode change takes effect after reboot.
+_Avoid_: GPU switch, graphics mode
 
-**Reinicio pendiente**:
-El estado en que un cambio ya aceptado, como el modo MUX, espera al próximo reinicio para surtir efecto.
+**Pending reboot**:
+State where an accepted change, such as MUX mode, waits for the next reboot to take effect.
 
-## Ventiladores
+## Fans
 
-**Ventilador**:
-Uno de hasta tres canales de ventilación: `cpu`, `gpu` y, si el equipo lo tiene, `mid`.
-_Evitar_: fan 1/2/3, pwm1/2/3
+**Fan**:
+One of up to three cooling channels: `cpu`, `gpu`, and, if present, `mid`.
+_Avoid_: fan 1/2/3, pwm1/2/3
 
-**Curva de ventilador**:
-Ocho puntos (temperatura en °C, velocidad en %) que fijan la velocidad de un ventilador según la temperatura.
-_Evitar_: fan table, perfil de ventilador
+**Fan curve**:
+Eight points (temperature in °C, speed in %) that set fan speed by temperature.
+_Avoid_: fan table, fan profile
 
-**Modo Auto**:
-El estado en que el EC decide la velocidad y se ignora cualquier curva personalizada. "Restaurar Auto" vuelve a él.
-_Evitar_: curva por defecto, reset de ventiladores
+**Auto mode**:
+State where the EC controls fan speed and ignores custom curves. "Restore Auto" returns to it.
+_Avoid_: default curve, fan reset
 
-## Iluminación
+## Lighting
 
-**Efecto Aura**:
-Una animación de color que el firmware del teclado ejecuta por sí solo. Se define por color, modo Aura, velocidad y zona.
-_Evitar_: RGB a secas, "aura color", efecto (para referirse al modo)
+**Aura effect**:
+A color animation the keyboard firmware runs on its own. Color, Aura mode, speed, and zone define it.
+_Avoid_: bare RGB, "aura color", effect (when meaning the mode)
 
-**Modo Aura**:
-El tipo de animación de un efecto Aura: `static`, `breathe`, `cycle`, `wave` o `pulse`.
-_Evitar_: breath, efecto
+**Aura mode**:
+The animation type of an Aura effect: `static`, `breathe`, `cycle`, `wave`, or `pulse`.
+_Avoid_: breath, effect
 
-**Zona**:
-El área a la que se aplica un efecto Aura: `all`, `key1`–`key4` (los cuatro tramos del teclado) o `lightbar`.
-_Evitar_: región, LED
+**Zone**:
+The area an Aura effect applies to: `all`, `key1`–`key4` (the four keyboard segments), or `lightbar`.
+_Avoid_: region, LED
 
 **LED**:
-Cada uno de los 8 puntos de luz con color propio: L0–L3 en el teclado y L4–L7 en la lightbar.
-_Evitar_: leds8, lamp, lámpara, zona
+Each of the 8 light points with its own color: L0–L3 on the keyboard and L4–L7 on the lightbar.
+_Avoid_: leds8, lamp, zone
 
 **Lightbar**:
-La barra de luz del chasis, separada del teclado.
-_Evitar_: light strip, barra RGB
+The chassis light bar, separate from the keyboard.
+_Avoid_: light strip, RGB bar
 
-**Modo autónomo**:
-El estado en que el firmware Aura controla los LEDs. Al desactivarlo, el host fija el color de cada LED.
-_Evitar_: modo firmware, modo hardware
+**Autonomous mode**:
+State where the Aura firmware controls the LEDs. When off, the host sets each LED's color.
+_Avoid_: firmware mode, hardware mode
 
-**Brillo del teclado**:
-El nivel de retroiluminación, de 0 (apagado) a 3.
-_Evitar_: aura brightness, kbd brightness
+**Keyboard brightness**:
+The backlight level, from 0 (off) to 3.
+_Avoid_: aura brightness, kbd brightness
 
-**Preset RGB**:
-Una de las tres configuraciones de luz guardadas por el usuario (un efecto Aura o los colores de los 8 LEDs) que la TUI puede volver a cargar.
-_Evitar_: slot, perfil RGB
+**RGB preset**:
+One of three user-saved lighting setups (an Aura effect or 8-LED colors) that the TUI can reload.
+_Avoid_: slot, RGB profile
 
-## Teclas
+## Keys
 
-**Tecla Copilot**:
-La tecla que el teclado emite como LeftMeta+LeftShift+F23; el proyecto puede convertirla en Right Ctrl.
-_Evitar_: tecla Windows, tecla IA
+**Copilot key**:
+The key the keyboard emits as LeftMeta+LeftShift+F23; `rogd` can remap it to Right Ctrl.
+_Avoid_: Windows key, AI key
 
 **M4** / **M5**:
-Las dos teclas programables del teclado. Cada una tiene una acción: `cycle_profile`, `cycle_brightness`, `none` o un comando de shell.
-_Evitar_: macro keys, hotkeys, teclas Armoury
+The keyboard's two programmable keys. Each runs an action: `cycle_profile`, `cycle_brightness`, `none`, or a shell command.
+_Avoid_: macro keys, hotkeys, Armoury keys
 
-## Servicio
+## Service
 
 **Daemon**:
-`rogd`, el único proceso con privilegios que toca el hardware. La CLI y la TUI le hacen peticiones.
-_Evitar_: servidor, backend, asusd
+`rogd`, the only privileged process that touches the hardware. The CLI and TUI send it requests.
+_Avoid_: server, backend, asusd
 
-**Modo directo**:
-`rogctl` actuando sobre el hardware sin el daemon; requiere root y existe para probar sin el servicio en marcha.
-_Evitar_: fallback, modo local
+**Direct mode**:
+`rogctl` acting on the hardware without the daemon. It requires root and exists to test without the service running.
+_Avoid_: fallback, local mode
 
-**Restaurar**:
-Volver a aplicar el límite de carga, las curvas personalizadas, el último efecto de luz y el brillo del teclado, tras arrancar o salir de suspensión.
-_Evitar_: reset (que es volver al modo Auto), reload
+**Restore**:
+Reapplying the charge limit, custom curves, last lighting effect, and keyboard brightness after boot or resume from suspend.
+_Avoid_: reset (which means returning to Auto mode), reload
 
-**Estado guardado**:
-El último efecto de luz y el último brillo del teclado que el daemon recuerda para poder restaurarlos.
-_Evitar_: persisted state, caché
+**Saved state**:
+The last lighting effect and keyboard brightness the daemon stores so it can restore them.
+_Avoid_: persisted state, cache
 
-**Telemetría**:
-Las lecturas en vivo que muestra la TUI: RPM de los ventiladores, temperatura de la CPU, batería y perfil activo.
-_Evitar_: stats, monitor
+**Telemetry**:
+The live readings the TUI shows: fan RPM, CPU temperature, battery, and active profile.
+_Avoid_: stats, monitor

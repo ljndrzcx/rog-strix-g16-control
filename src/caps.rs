@@ -1,5 +1,5 @@
-//! Capacidades del equipo: qué expone realmente este portátil ROG/TUF.
-//! Se detectan del kernel en cada consulta (barato: solo `read_dir`/`exists`), nunca se asumen por modelo.
+//! Machine capabilities: what this ROG/TUF laptop actually exposes.
+//! They are detected from the kernel on every query (cheap: only `read_dir`/`exists`), never assumed from the model.
 
 use crate::hid::raw::{discover_asus_hid, AsusHidRole};
 use crate::input::evdev::discover_asus_inputs;
@@ -10,16 +10,16 @@ pub struct Capabilities {
     pub board: String,
     pub profiles: Vec<String>,
     pub charge_limit: bool,
-    /// Atributos de `asus-armoury` disponibles (PPT, TGP, MUX…).
+    /// Available `asus-armoury` attributes (PPT, TGP, MUX…).
     pub armoury: Vec<String>,
-    /// Ventiladores con curva personalizada (`cpu`, `gpu`, `mid`).
+    /// Fans with a custom curve (`cpu`, `gpu`, `mid`).
     pub fan_curves: Vec<String>,
     pub cpu_temp: bool,
-    /// Interfaz HID con informes Aura `0x5d`.
+    /// HID interface with Aura `0x5d` reports.
     pub aura: bool,
-    /// Interfaz HID LampArray (LEDs individuales).
+    /// LampArray HID interface (individual LEDs).
     pub lamparray: bool,
-    /// Nodos evdev del N-KEY (teclas M4/M5/Copilot).
+    /// N-KEY evdev nodes (M4/M5/Copilot keys).
     pub hotkeys: bool,
 }
 
@@ -40,7 +40,7 @@ impl Capabilities {
         }
     }
 
-    /// Texto `clave=valor` por línea; las listas van separadas por comas. Lo consumen `rogctl caps` y la TUI.
+    /// `key=value` text, one per line; lists are comma-separated. Consumed by `rogctl caps` and the TUI.
     pub fn to_text(&self) -> String {
         let yn = |b: bool| if b { "yes" } else { "no" };
         format!(
@@ -57,7 +57,7 @@ impl Capabilities {
         )
     }
 
-    /// Inverso de `to_text`; claves desconocidas se ignoran para que un daemon más nuevo no rompa clientes viejos.
+    /// Inverse of `to_text`; unknown keys are ignored so a newer daemon doesn't break old clients.
     pub fn from_text(text: &str) -> Self {
         let mut c = Self {
             board: String::new(),
@@ -117,14 +117,14 @@ mod tests {
         let text = c.to_text();
         assert!(text.contains("fan_curves=cpu,gpu,mid\n") && text.contains("aura=yes\n"));
         assert_eq!(Capabilities::from_text(&text), c);
-        assert_eq!(Capabilities::from_text(&format!("{text}futuro=1\nsin_igual\n")), c);
+        assert_eq!(Capabilities::from_text(&format!("{text}future=1\nno_equals\n")), c);
     }
 
     #[test]
     fn missing_hardware_reports_unsupported() {
         let _r = FakeRoot::new();
         let err = crate::protocol::tests::run("fan set cpu 30:0,45:0,55:10,65:25,75:45,82:65,88:85,93:100").unwrap_err();
-        assert!(err.starts_with("no soportado en este equipo"), "{err}");
+        assert!(err.starts_with("not supported on this machine"), "{err}");
         assert!(crate::protocol::tests::run("caps").unwrap().contains("aura=no\n"));
     }
 }

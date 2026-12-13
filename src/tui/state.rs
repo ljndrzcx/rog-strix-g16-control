@@ -19,25 +19,25 @@ pub const AURA_SPEEDS: &[AuraSpeed] = &[AuraSpeed::Low, AuraSpeed::Med, AuraSpee
 pub const AURA_ZONES: &[AuraZone] =
     &[AuraZone::All, AuraZone::Key1, AuraZone::Key2, AuraZone::Key3, AuraZone::Key4, AuraZone::Lightbar];
 
-/// Nombres físicos verificados en el ASUS ROG Strix G16 (G614PR).
+/// Physical names verified on the ASUS ROG Strix G16 (G614PR).
 pub const LED_NAMES: [&str; 8] = [
-    "L0 · Teclado Ext. Izq",
-    "L1 · Teclado Med. Izq",
-    "L2 · Teclado Med. Der",
-    "L3 · Teclado Ext. Der",
-    "L4 · Lightbar Der. 2",
-    "L5 · Lightbar Izq. Ext",
-    "L6 · Lightbar Der. 1",
-    "L7 · Lightbar Izq",
+    "L0 · Keyboard far left",
+    "L1 · Keyboard mid left",
+    "L2 · Keyboard mid right",
+    "L3 · Keyboard far right",
+    "L4 · Lightbar right 2",
+    "L5 · Lightbar far left",
+    "L6 · Lightbar right 1",
+    "L7 · Lightbar left",
 ];
 
 pub const LED_SHORT: [&str; 8] = [
-    "K-Izq", "K-MI ", "K-MD ", "K-Der",
-    "B-Dr2", "B-IzE", "B-Dr1", "B-Izq",
+    "K-FL ", "K-ML ", "K-MR ", "K-FR ",
+    "B-R2 ", "B-FL ", "B-R1 ", "B-L  ",
 ];
 
-/// Orden visual izquierda → derecha en el chasis:
-/// Fila 0 = Teclado (0, 1, 2, 3), Fila 1 = Lightbar (5, 7, 6, 4).
+/// Visual order left → right on the chassis:
+/// Row 0 = Keyboard (0, 1, 2, 3), Row 1 = Lightbar (5, 7, 6, 4).
 pub const LED_VISUAL_ROWS: [[usize; 4]; 2] = [
     [0, 1, 2, 3],
     [5, 7, 6, 4],
@@ -66,14 +66,14 @@ impl ActiveTab {
     pub fn title(self) -> &'static str {
         match self {
             Self::Aura => " [F1] Aura ",
-            Self::Power => " [F2] Potencia ",
+            Self::Power => " [F2] Power ",
             Self::Fans => " [F3] Fans ",
             Self::Monitor => " [F4] Monitor ",
         }
     }
 }
 
-/// Atributos de `asus-armoury` de las filas 6..=8 de la pestaña Potencia.
+/// `asus-armoury` attributes of rows 6..=8 of the Power tab.
 const POWER_TOGGLE_ATTRS: [&str; 3] = ["panel_overdrive", "boot_sound", "gpu_mux_mode"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub enum AuraTarget {
     Led(usize), // 0..8
 }
 
-/// Formato 100% compatible con `~/.config/rogd/rgb_presets.json`.
+/// Format 100% compatible with `~/.config/rogd/rgb_presets.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RgbPreset {
     pub kind: String, // "aura" | "leds8" | "lamparray"
@@ -105,7 +105,7 @@ pub struct PowerSlider {
 }
 
 pub struct AppState {
-    // Identidad y telemetría
+    // Identity and telemetry
     pub board: BoardInfo,
     pub daemon_online: bool,
     pub active_profile: String,
@@ -115,30 +115,30 @@ pub struct AppState {
     pub fan_rpms: [Option<u32>; 3], // CPU, GPU, MID
     pub gpu_temp: Option<f32>,
     pub bat_power: Option<BatteryPower>,
-    /// Qué expone este equipo: decide pestañas y controles visibles.
+    /// What this machine exposes: decides visible tabs and controls.
     pub caps: Capabilities,
     pub monitor: Monitor,
-    /// Regla automática activa según el daemon (`None` = ninguna o sin daemon).
+    /// Active automatic rule according to the daemon (`None` = none, or no daemon).
     pub active_rule: Option<String>,
 
-    // Navegación
+    // Navigation
     pub tab: ActiveTab,
     pub status_msg: String,
     pub status_is_err: bool,
     pub should_quit: bool,
 
     // --- Tab 1: Aura RGB & 8 LEDs ---
-    // Filas seleccionables (0..=9):
-    // 0: Brillo teclado (0..3)
+    // Selectable rows (0..=9):
+    // 0: Keyboard brightness (0..3)
     // 1: Target (Global Aura vs LED 0..7)
-    // 2: Rojo (R)
-    // 3: Verde (G)
-    // 4: Azul (B)
-    // 5: Modo Aura
-    // 6: Velocidad Aura
-    // 7: Zona Aura
-    // 8: Presets rápidos de color
-    // 9: Slots guardados (Preset 1 / 2 / 3)
+    // 2: Red (R)
+    // 3: Green (G)
+    // 4: Blue (B)
+    // 5: Aura mode
+    // 6: Aura speed
+    // 7: Aura zone
+    // 8: Quick color presets
+    // 9: Saved slots (Preset 1 / 2 / 3)
     pub aura_row: usize,
     pub kbd_brightness: u8,
     pub aura_target: AuraTarget,
@@ -152,12 +152,12 @@ pub struct AppState {
     pub last_rgb_kind: String,
     pub presets: [Option<RgbPreset>; 3],
 
-    // Throttle de envío RGB en vivo (~65 ms)
+    // Live RGB send throttle (~65 ms)
     pub pending_rgb_cmd: Option<Command>,
     pub last_rgb_sent: Instant,
 
-    // --- Tab 2: Potencia, Batería y GPU MUX ---
-    // Filas: 0 = Límite batería, 1..=5 = sliders armoury, 6 = Panel Overdrive, 7 = Boot Sound, 8 = GPU MUX
+    // --- Tab 2: Power, Battery and GPU MUX ---
+    // Rows: 0 = Battery limit, 1..=5 = armoury sliders, 6 = Panel Overdrive, 7 = Boot Sound, 8 = GPU MUX
     pub power_row: usize,
     pub charge_limit: u8,
     pub sliders: Vec<PowerSlider>,
@@ -166,15 +166,15 @@ pub struct AppState {
     pub gpu_mux_hybrid: bool,
     pub pending_reboot: bool,
 
-    // --- Tab 3: Curvas de Ventilador ---
+    // --- Tab 3: Fan Curves ---
     pub fan_channel_idx: usize, // 0=cpu, 1=gpu, 2=mid
     pub fan_point_idx: usize,   // 0..8
     pub fan_points: [(u8, u8); 8], // (temp_c, pct 0..100)
 
-    // Tema Neo-Win98 sincronizado en vivo con Plasma 6 (`kdeglobals`)
+    // Neo-Win98 theme synced live with Plasma 6 (`kdeglobals`)
     pub theme_watcher: ThemeWatcher,
 
-    // Seams inyectables para tests (por defecto apuntan al daemon/path real)
+    // Injectable seams for tests (by default they point at the real daemon/path)
     pub(crate) cmd_runner: fn(&Command) -> Result<String, String>,
     pub(crate) rules_runner: fn(&Command) -> Result<String, String>,
     pub(crate) presets_path: PathBuf,
@@ -187,11 +187,11 @@ impl AppState {
         let presets = load_presets(&presets_path);
 
         let mut sliders = vec![
-            PowerSlider { attr: "ppt_pl1_spl", label: "CPU sostenido", unit: "W", value: 120, min: 30, max: 120, step: 5 },
-            PowerSlider { attr: "ppt_pl2_sppt", label: "CPU pico", unit: "W", value: 140, min: 65, max: 145, step: 5 },
-            PowerSlider { attr: "nv_tgp", label: "GPU potencia", unit: "W", value: 115, min: 65, max: 115, step: 5 },
+            PowerSlider { attr: "ppt_pl1_spl", label: "CPU sustained", unit: "W", value: 120, min: 30, max: 120, step: 5 },
+            PowerSlider { attr: "ppt_pl2_sppt", label: "CPU peak", unit: "W", value: 140, min: 65, max: 145, step: 5 },
+            PowerSlider { attr: "nv_tgp", label: "GPU power", unit: "W", value: 115, min: 65, max: 115, step: 5 },
             PowerSlider { attr: "nv_dynamic_boost", label: "GPU boost", unit: "W", value: 25, min: 5, max: 25, step: 1 },
-            PowerSlider { attr: "nv_temp_target", label: "GPU temp máx", unit: "°C", value: 87, min: 75, max: 87, step: 1 },
+            PowerSlider { attr: "nv_temp_target", label: "GPU max temp", unit: "°C", value: 87, min: 75, max: 87, step: 1 },
         ];
         for s in &mut sliders {
             if let Ok(a) = armoury::read_attr(s.attr) {
@@ -222,7 +222,7 @@ impl AppState {
             monitor: Monitor::default(),
             active_rule: None,
             tab: ActiveTab::Aura,
-            status_msg: "Listo.".into(),
+            status_msg: "Ready.".into(),
             status_is_err: false,
             should_quit: false,
             aura_row: 0,
@@ -262,7 +262,7 @@ impl AppState {
         app
     }
 
-    /// Reajusta pestaña, fila y ventilador seleccionados a lo que `caps` deja ver.
+    /// Clamps the selected tab, row and fan to what `caps` allows to be seen.
     pub fn apply_caps(&mut self) {
         if !self.visible_tabs().contains(&self.tab) {
             self.tab = self.visible_tabs()[0];
@@ -273,7 +273,7 @@ impl AppState {
         self.fan_channel_idx = self.fan_channel_idx.min(self.fan_channels().len().saturating_sub(1));
     }
 
-    /// Pestañas que el equipo soporta; Monitor siempre está (muestra "no soportado" si no hay sensores).
+    /// Tabs the machine supports; Monitor is always there (shows "not supported" if there are no sensors).
     pub fn visible_tabs(&self) -> Vec<ActiveTab> {
         ActiveTab::ALL
             .into_iter()
@@ -292,7 +292,7 @@ impl AppState {
         self.tab = tabs[(cur + dir).rem_euclid(tabs.len() as isize) as usize];
     }
 
-    /// Salta a la pestaña de `ALL[idx]` (atajos F1..F4) solo si el equipo la soporta.
+    /// Jumps to the tab `ALL[idx]` (F1..F4 shortcuts) only if the machine supports it.
     pub fn goto_tab(&mut self, idx: usize) {
         if let Some(t) = ActiveTab::ALL.get(idx).filter(|t| self.visible_tabs().contains(t)) {
             self.tab = *t;
@@ -303,7 +303,7 @@ impl AppState {
         self.caps.profiles.iter().any(|p| p == id)
     }
 
-    /// Filas de Potencia: 0 = límite de carga, 1..=5 = sliders, 6..=8 = interruptores `POWER_TOGGLE_ATTRS`.
+    /// Power rows: 0 = charge limit, 1..=5 = sliders, 6..=8 = `POWER_TOGGLE_ATTRS` toggles.
     pub fn power_row_visible(&self, row: usize) -> bool {
         let has = |a: &str| self.caps.armoury.iter().any(|x| x == a);
         match row {
@@ -314,7 +314,7 @@ impl AppState {
         }
     }
 
-    /// Mueve la selección a la siguiente fila visible (con vuelta); sin ninguna, no cambia.
+    /// Moves the selection to the next visible row (wrapping); if none is visible, it stays.
     pub fn step_power_row(&mut self, dir: isize) {
         for k in 1..=9 {
             let r = (self.power_row as isize + dir * k).rem_euclid(9) as usize;
@@ -325,28 +325,28 @@ impl AppState {
         }
     }
 
-    /// Ventiladores con curva en este equipo (2 o 3).
+    /// Fans with a curve on this machine (2 or 3).
     pub fn fan_channels(&self) -> Vec<fans::FanChannel> {
         self.caps.fan_curves.iter().filter_map(|s| fans::FanChannel::from_str(s)).collect()
     }
 
-    /// Avisos de la barra de estado: temperatura alta, reinicio pendiente y regla automática activa.
+    /// Status bar warnings: high temperature, pending reboot and active automatic rule.
     pub fn warnings(&self) -> Vec<String> {
         let mut w = Vec::new();
         let hot = [self.cpu_temp, self.gpu_temp].into_iter().flatten().fold(0.0_f32, f32::max);
         if hot >= TEMP_WARN_C {
-            w.push(format!("[!] Temperatura alta: {hot:.0}°C"));
+            w.push(format!("[!] High temperature: {hot:.0}°C"));
         }
         if self.pending_reboot {
-            w.push("[!] Reinicio pendiente (MUX)".into());
+            w.push("[!] Reboot pending (MUX)".into());
         }
         if let Some(r) = &self.active_rule {
-            w.push(format!("Regla: {r}"));
+            w.push(format!("Rule: {r}"));
         }
         w
     }
 
-    /// Pregunta la regla activa al daemon; sin daemon o con error, se limpia sin ruido.
+    /// Asks the daemon for the active rule; with no daemon or on error, it clears silently.
     pub fn refresh_rule(&mut self) {
         self.active_rule = if self.daemon_online {
             (self.rules_runner)(&Command::Rules).ok().and_then(|r| parse_active_rule(&r))
@@ -355,7 +355,7 @@ impl AppState {
         };
     }
 
-    /// Añade la lectura actual al historial del monitor (una vez por tick).
+    /// Adds the current reading to the monitor history (once per tick).
     pub fn sample_monitor(&mut self) {
         let power = self.bat_power.as_ref().map(|p| p.power_uw);
         self.monitor.sample(self.cpu_temp, self.gpu_temp, self.fan_rpms, power);
@@ -444,7 +444,7 @@ impl AppState {
         }
     }
 
-    /// Envía el comando RGB pendiente si han pasado >= 65 ms desde el último envío.
+    /// Sends the pending RGB command if >= 65 ms have passed since the last send.
     pub fn flush_live_rgb_if_due(&mut self) {
         if self.last_rgb_sent.elapsed() < Duration::from_millis(65) {
             return;
@@ -494,11 +494,11 @@ impl AppState {
         self.presets[slot] = Some(preset);
         match save_presets(&self.presets, &self.presets_path) {
             Ok(()) => {
-                self.status_msg = format!("✓ Preset {} guardado ({}).", slot + 1, self.last_rgb_kind);
+                self.status_msg = format!("✓ Preset {} saved ({}).", slot + 1, self.last_rgb_kind);
                 self.status_is_err = false;
             }
             Err(e) => {
-                self.status_msg = format!("✗ Error guardando preset: {e}");
+                self.status_msg = format!("✗ Error saving preset: {e}");
                 self.status_is_err = true;
             }
         }
@@ -507,7 +507,7 @@ impl AppState {
     pub fn load_preset(&mut self, slot: usize) {
         let slot = slot.min(2);
         let Some(preset) = self.presets[slot].clone() else {
-            self.status_msg = format!("Preset {} vacío — pulsa 's' para guardar el RGB actual.", slot + 1);
+            self.status_msg = format!("Preset {} is empty — press 's' to save the current RGB.", slot + 1);
             self.status_is_err = false;
             return;
         };
@@ -588,7 +588,7 @@ impl AppState {
             }
         }
         if errs.is_empty() {
-            self.status_msg = "✓ Límites CPU/GPU aplicados.".into();
+            self.status_msg = "✓ CPU/GPU limits applied.".into();
             self.status_is_err = false;
         } else {
             self.status_msg = format!("✗ {}", errs[0]);
@@ -597,7 +597,7 @@ impl AppState {
     }
 }
 
-/// Capacidades de un G614PR completo, para tests que necesitan todos los controles.
+/// Capabilities of a full G614PR, for tests that need all the controls.
 #[cfg(test)]
 pub(crate) fn full_caps() -> Capabilities {
     Capabilities::from_text(
@@ -608,10 +608,10 @@ pub(crate) fn full_caps() -> Capabilities {
 }
 
 pub fn send_daemon_cmd(cmd: &Command) -> Result<String, String> {
-    client::send(cmd).unwrap_or_else(|e| Err(format!("Daemon no disponible ({e})")))
+    client::send(cmd).unwrap_or_else(|e| Err(format!("Daemon unavailable ({e})")))
 }
 
-/// Igual que `send_daemon_cmd` pero con timeout corto: se llama desde el bucle de la UI, sin acción de la usuaria.
+/// Same as `send_daemon_cmd` but with a short timeout: it is called from the UI loop, without any user action.
 pub fn send_daemon_quick(cmd: &Command) -> Result<String, String> {
     let stream = client::connect().map_err(|e| e.to_string())?;
     let t = Some(Duration::from_millis(300));
@@ -619,10 +619,10 @@ pub fn send_daemon_quick(cmd: &Command) -> Result<String, String> {
     client::request(stream, cmd).map_err(|e| e.to_string())?
 }
 
-/// Extrae el nombre de la línea `activa: <nombre|ninguna>` de la respuesta de `rules`.
+/// Extracts the name from the `active: <name|none>` line of the `rules` reply.
 pub fn parse_active_rule(resp: &str) -> Option<String> {
-    let name = resp.lines().find_map(|l| l.strip_prefix("activa:"))?.trim();
-    (!name.is_empty() && name != "ninguna").then(|| name.to_string())
+    let name = resp.lines().find_map(|l| l.strip_prefix("active:"))?.trim();
+    (!name.is_empty() && name != "none").then(|| name.to_string())
 }
 
 pub fn default_presets_path() -> PathBuf {
@@ -813,15 +813,15 @@ mod tests {
             "✓ RAN:fan set cpu 30:0,45:10,55:25,65:40,75:60,82:75,88:90,93:100"
         );
 
-        // Una curva inválida se rechaza en la TUI, sin llegar al daemon.
+        // An invalid curve is rejected in the TUI, without reaching the daemon.
         app.fan_points[1].0 = 25;
         app.cmd_runner = mock_err;
         app.apply_fan_curve();
-        assert!(app.status_is_err && app.status_msg.contains("crecientes"), "{}", app.status_msg);
+        assert!(app.status_is_err && app.status_msg.starts_with("✗ "), "{}", app.status_msg);
         app.cmd_runner = mock_ok;
 
         app.apply_all_power();
-        assert_eq!(app.status_msg, "✓ Límites CPU/GPU aplicados.");
+        assert_eq!(app.status_msg, "✓ CPU/GPU limits applied.");
         assert!(!app.status_is_err);
         app.cmd_runner = mock_err;
         app.apply_all_power();
@@ -839,7 +839,7 @@ mod tests {
         // save_preset + load_preset (empty, aura, leds8, lamparray)
         app.presets = [None, None, None];
         app.load_preset(0);
-        assert!(app.status_msg.contains("Preset 1 vacío"));
+        assert!(app.status_msg.contains("Preset 1 is empty"));
 
         app.global_rgb = [0x12, 0x34, 0x56];
         app.mode_idx = 1;
@@ -847,7 +847,7 @@ mod tests {
         app.zone_idx = 1;
         app.last_rgb_kind = "aura".into();
         app.save_preset(0);
-        assert!(app.status_msg.contains("Preset 1 guardado"));
+        assert!(app.status_msg.contains("Preset 1 saved"));
         assert!(tmp.exists());
         let _ = fs::remove_file(&tmp);
 
@@ -968,9 +968,9 @@ mod fs_tests {
 
     #[test]
     fn send_daemon_cmd_reports_missing_daemon() {
-        // El protocolo en sí se prueba en `protocol::client`; aquí solo el mensaje que ve la TUI.
+        // The protocol itself is tested in `protocol::client`; here only the message the TUI shows.
         let _r = FakeRoot::new();
-        assert!(send_daemon_cmd(&Command::Status).unwrap_err().starts_with("Daemon no disponible"));
+        assert!(send_daemon_cmd(&Command::Status).unwrap_err().starts_with("Daemon unavailable"));
     }
 
     #[test]
@@ -984,7 +984,7 @@ mod fs_tests {
         let l = load_presets(&p);
         assert!(l[0].is_none() && l[2].is_none());
         assert_eq!(l[1].as_ref().unwrap().color, "#010203");
-        let p2 = r.path("/nuevo/dir/presets.json");
+        let p2 = r.path("/new/dir/presets.json");
         save_presets(&l, &p2).unwrap();
         assert_eq!(load_presets(&p2), l);
         assert!(save_presets(&l, &r.path("/cfg/sub/presets.json/x")).is_err());
@@ -1016,33 +1016,33 @@ mod fs_tests {
         assert_eq!(a.current_rgb(), a.led_rgb[7]);
         *a.current_rgb_mut() = [7, 7, 7];
         assert_eq!(a.led_rgb[7], [7, 7, 7]);
-        a.presets_path = std::path::PathBuf::from("/proc/no/escribible.json");
+        a.presets_path = std::path::PathBuf::from("/proc/not/writable.json");
         a.save_preset(9);
-        assert!(a.status_is_err && a.status_msg.starts_with("✗ Error guardando preset"));
+        assert!(a.status_is_err && a.status_msg.starts_with("✗ Error saving preset"));
         assert!(a.presets[2].is_some());
     }
 
     #[test]
     fn parses_rules_reply_and_polls_only_with_daemon() {
-        assert_eq!(parse_active_rule("activa: juego\nregla juego: ..."), Some("juego".into()));
-        assert_eq!(parse_active_rule("activa: ninguna\n"), None);
-        assert_eq!(parse_active_rule("basura"), None);
+        assert_eq!(parse_active_rule("active: juego\nrule juego: ..."), Some("juego".into()));
+        assert_eq!(parse_active_rule("active: none\n"), None);
+        assert_eq!(parse_active_rule("garbage"), None);
 
         fn ok(_: &Command) -> Result<String, String> {
-            Ok("activa: batería baja\nx".into())
+            Ok("active: low battery\nx".into())
         }
         fn err(_: &Command) -> Result<String, String> {
-            Err("sin daemon".into())
+            Err("no daemon".into())
         }
         let _r = FakeRoot::new();
         let mut a = AppState::new();
         a.rules_runner = ok;
         a.daemon_online = false;
         a.refresh_rule();
-        assert_eq!(a.active_rule, None, "sin daemon no se consulta");
+        assert_eq!(a.active_rule, None, "not queried without a daemon");
         a.daemon_online = true;
         a.refresh_rule();
-        assert_eq!(a.active_rule.as_deref(), Some("batería baja"));
+        assert_eq!(a.active_rule.as_deref(), Some("low battery"));
         a.rules_runner = err;
         a.refresh_rule();
         assert_eq!(a.active_rule, None);

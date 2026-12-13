@@ -1,12 +1,12 @@
-//! Historial de telemetría del lado cliente: nada de esto pasa por el daemon.
+//! Client-side telemetry history: none of this goes through the daemon.
 
-/// Muestras por serie: el tick de telemetría es de 1,5 s, así que 200 ≈ 5 min.
+/// Samples per series: the telemetry tick is 1.5 s, so 200 ≈ 5 min.
 pub const HISTORY_LEN: usize = 200;
 
-/// Temperatura (°C) desde la que la barra de estado avisa.
+/// Temperature (°C) at which the status bar warns.
 pub const TEMP_WARN_C: f32 = 90.0;
 
-/// Ring buffer de tamaño fijo: al llenarse descarta la muestra más antigua.
+/// Fixed-size ring buffer: when full, it drops the oldest sample.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ring(Vec<u64>);
 
@@ -18,7 +18,7 @@ impl Ring {
         self.0.push(v);
     }
 
-    /// Las últimas `n` muestras (lo que cabe en el ancho del sparkline).
+    /// The last `n` samples (what fits in the sparkline width).
     pub fn tail(&self, n: usize) -> &[u64] {
         &self.0[self.0.len().saturating_sub(n)..]
     }
@@ -37,7 +37,7 @@ pub struct Monitor {
     pub cpu: Ring,
     pub gpu: Ring,
     pub fans: [Ring; 3],
-    /// Consumo de la batería en décimas de vatio.
+    /// Battery draw in tenths of a watt.
     pub power: Ring,
 }
 

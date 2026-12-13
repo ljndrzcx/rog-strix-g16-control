@@ -1,30 +1,30 @@
-# Seguridad
+# Security
 
-## Modelo de amenazas
+## Threat model
 
-- `rogd` corre como root y escucha en `/run/rogd.sock` (modo `0660`, grupo `socket_group`, por defecto `wheel`).
-- Quien está en ese grupo puede mandar al daemon bytes arbitrarios. Es la frontera de confianza: el control de acceso es tan grueso como el grupo.
-- Con acceso al socket se puede: cambiar perfil, límite de carga, atributos de `asus-armoury` (PPT, TGP, MUX), curvas de ventilador e iluminación. No hay comandos de shell, de archivos ni de red.
-- El daemon registra en el journal una línea por petición con uid, pid (de `SO_PEERCRED`) y comando.
-- No se defiende de root ni de quien edite `/etc/rogd/config.toml` o el estado guardado: ambos son de root.
+- `rogd` runs as root and listens on `/run/rogd.sock` (mode `0660`, group `socket_group`, `wheel` by default).
+- Anyone in that group can send the daemon arbitrary bytes. This is the trust boundary: access control is only as fine-grained as the group.
+- With socket access, a user can change the profile, charge limit, `asus-armoury` attributes (PPT, TGP, MUX), fan curves, and lighting. There are no shell, file, or network commands.
+- The daemon logs one line per request to the journal with uid, pid (from `SO_PEERCRED`), and command.
+- It does not defend against root or anyone who edits `/etc/rogd/config.toml` or the saved state: both belong to root.
 
-## Qué valida el daemon
+## What the daemon validates
 
-- Línea de petición: máximo 4 KiB, plazo total de 2 s para recibirla, UTF-8 válido y terminada en salto de línea (una línea incompleta no se ejecuta).
-- Gramática estricta: comando desconocido, opcional mal escrito o argumento sobrante dan `ERR`.
-- Nombres de `asus-armoury`: solo `[A-Za-z0-9_]`, para que `../` no escape del directorio; el valor se comprueba contra `min_value`, `max_value` y `possible_values` del kernel.
-- Rangos: límite de carga 40..=100, brillo 0..=3, colores `RRGGBB`.
-- Curvas de ventilador: 8 puntos, 20..=110 °C crecientes, 0..=100 %.
-- Hardware: el daemon solo abre los hidraw/evdev de N-KEY ASUS conocidos.
+- Request line: at most 4 KiB, a 2 s receive deadline, valid UTF-8, and a trailing newline. The daemon ignores incomplete lines.
+- Strict grammar: an unknown command, misspelled option, or extra argument returns `ERR`.
+- `asus-armoury` names: `[A-Za-z0-9_]` only, so `../` cannot escape the directory. The daemon checks each value against the kernel's `min_value`, `max_value`, and `possible_values`.
+- Ranges: charge limit 40..=100, brightness 0..=3, colors `RRGGBB`.
+- Fan curves: 8 points, 20..=110 °C increasing, 0..=100 %.
+- Hardware: the daemon opens only the `hidraw` and `evdev` nodes of known ASUS N-KEY devices.
 
-## Acciones de shell
+## Shell actions
 
-`m4_action` y `m5_action` pueden ser un comando que se ejecuta con `sh -c` como root. Salen solo de la configuración de root; ningún comando del socket puede fijarlas ni cambiarlas. Con el servicio endurecido (`dist/rogd.service`, `nix/module.nix`) corren dentro de su sandbox: sin escritura fuera de `/var/lib/rogd` y `/run`, `$HOME` en solo lectura, sin sockets de red.
+`m4_action` and `m5_action` can run a shell command (`sh -c`) as root. Only root's configuration can set them; socket commands cannot. Under the hardened service (`dist/rogd.service`, `nix/module.nix`), those commands run inside the service sandbox: no writes outside `/var/lib/rogd` and `/run`, `$HOME` read-only, and no network sockets.
 
-## Endurecimiento de systemd
+## systemd hardening
 
-`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute` y otros. No se activan `ProtectKernelTunables`, `PrivateDevices` ni `DevicePolicy=closed` porque el daemon escribe en `/sys` y en `/dev` (hidraw, uinput, input).
+The unit enables `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `SystemCallFilter=@system-service`, and `MemoryDenyWriteExecute`. It omits `ProtectKernelTunables`, `PrivateDevices`, and `DevicePolicy=closed` because the daemon writes to `/sys` and `/dev` (`hidraw`, `uinput`, `input`).
 
-## Cómo reportar un fallo
+## Reporting a vulnerability
 
-Abre un aviso de seguridad privado en GitHub (pestaña *Security* > *Report a vulnerability* del repositorio). No publiques detalles en un issue abierto hasta que haya corrección.
+Open a private security advisory on GitHub (the repository's *Security* tab > *Report a vulnerability*). Do not publish details in a public issue until a fix is available.

@@ -5,13 +5,13 @@
 First stable release. The project is no longer tied to the G614PR: it detects what each ASUS ROG/TUF laptop supports (the G614PR remains the reference model).
 
 ### Highlights
-- **Capability detection** (`rogctl caps`): power limits, fans, profiles, Aura/LampArray LEDs, M4/M5/Copilot keys and charge limit are discovered instead of assumed. Missing features answer `ERR no soportado en este equipo`.
-- **Automatic profiles**: `[[rule]]` blocks switch profile, limits or lighting by AC state, running process or CPU temperature (with hysteresis). `rogctl rules` shows the active rule.
-- **TUI**: Monitor tab with 5-minute graphs (CPU temperature, fans, battery), tabs and controls hidden when the hardware lacks them, simpler labels with shortcuts in the bottom bar. Terminals smaller than 110×30 show a message asking to enlarge the window.
-- **Security**: hardened socket (peer credentials, line-size limit, timeouts) and systemd unit (`ProtectSystem=strict`, syscall filter, restricted address families). Read-only firmware attributes are reported and never written. Read-only queries are no longer logged.
-- **Resume**: lighting, keyboard brightness and the configured charge limit are restored after suspend/hibernate.
-- **Installation**: `rogctl doctor`, `rogctl migrate-asusctl`, refusal to start while `asusd` is active, packages for Arch (PKGBUILD), Debian (`cargo-deb`) and Fedora (RPM spec), NixOS module, CI with release binaries.
-- **Testing without hardware**: `--sys-root` fake sysfs trees, `rogctl probe --dump` to contribute fixtures, Google Colab notebook.
+- **Capability detection** (`rogctl caps`): discovers power limits, fans, profiles, Aura/LampArray LEDs, M4/M5/Copilot keys, and charge limit instead of assuming them. Missing capabilities return `ERR`.
+- **Automatic rules**: `[[rule]]` blocks switch profiles, limits, or lighting by AC state, running process, or CPU temperature (with hysteresis). `rogctl rules` shows the active rule.
+- **TUI**: adds a Monitor tab with 5-minute graphs (CPU temperature, fans, battery), hides unsupported tabs and controls, and simplifies labels with shortcuts in the bottom bar. Terminals smaller than 110×30 show a resize notice.
+- **Security**: hardens the socket (peer credentials, line-size limit, timeouts) and systemd unit (`ProtectSystem=strict`, syscall filter, restricted address families). Reports read-only firmware attributes without writing to them and stops logging read-only queries.
+- **Resume**: restores lighting, keyboard brightness, and the configured charge limit after suspend or hibernate.
+- **Installation**: adds `rogctl doctor`, `rogctl migrate-asusctl`, refusal to start while `asusd` is active, packages for Arch (PKGBUILD), Debian (`cargo-deb`), and Fedora (RPM spec), a NixOS module, and CI release binaries.
+- **Testing without hardware**: adds `--sys-root` fake sysfs trees, `rogctl probe --dump` to contribute fixtures, and a Google Colab notebook.
 
 ### Breaking changes: everything is now named `rogd`
 | Before | Now |
@@ -24,7 +24,7 @@ First stable release. The project is no longer tied to the G614PR: it detects wh
 | NixOS `services.rog-g614`, `rog-g614-resume.service` | `services.rogd`, `rogd-resume.service` |
 | Package / crate `rog-g614` | `rogd` |
 
-No compatibility aliases are kept. To keep your settings when upgrading:
+This release drops all compatibility aliases. To keep your settings when upgrading:
 
 ```bash
 sudo mv /etc/rog-g614 /etc/rogd                # packages only; NixOS generates the config

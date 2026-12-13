@@ -1,43 +1,44 @@
-# Configuración de ejemplo para rogd (/etc/rogd/config.toml)
+# Example configuration for rogd (/etc/rogd/config.toml)
 
 socket_path = "/run/rogd.sock"
 
-# Perfil automático al conectar/desconectar el cargador (ADP0)
+# Profile applied automatically when the charger is plugged/unplugged (ADP0)
 ac_profile = "performance"
 bat_profile = "quiet"
 
-# Límite máximo de carga de batería (40..100)
+# Maximum battery charge limit (40..100)
 charge_limit = 80
 
-# Remapear la tecla Copilot (LeftMeta + LeftShift + F23) a Right Ctrl
+# Remap the Copilot key (LeftMeta + LeftShift + F23) to Right Ctrl
 remap_copilot_to_rctrl = true
 
-# Keycodes de M4 y M5 (verifica los exactos de tu unidad con: sudo rogctl keys-debug)
+# M4 and M5 keycodes (check the exact ones for your unit with: sudo rogctl keys-debug)
 m4_keycodes = [203, 186]
 m5_keycodes = [202, 148]
 
-# Acciones: "cycle_profile", "cycle_brightness", "none", o un comando shell
+# Actions: "cycle_profile", "cycle_brightness", "none", or a shell command
 m4_action = "cycle_profile"
 m5_action = "cycle_brightness"
 
-# Aura RGB inicial al arrancar (opcional; deja vacío "" para no tocar al boot)
+# Initial Aura RGB at startup (optional; leave empty "" to leave it untouched at boot)
 initial_aura_color = ""
 initial_aura_mode = "static"
 initial_kbd_brightness = 2
 
-# Perfiles automáticos: bloques [[rule]] al final del archivo. Las condiciones se combinan con AND;
-# gana la última regla que coincide y sus acciones se aplican una vez, al activarse. Al dejar de
-# coincidir vuelve el perfil AC/batería y el estado guardado (límite de carga de esta config, curvas y
-# luz). `power set`, `battery limit` sin `charge_limit` y el contenido de `fan set` NO se revierten.
-# Las acciones son comandos de `rogctl` (no shell; `mux set` no se permite). Estado: `rogctl rules`.
+# Automatic profiles: [[rule]] blocks at the end of the file. Conditions are combined with AND;
+# the last matching rule wins and its actions are applied once, when it activates. When it stops
+# matching, the AC/battery profile and the saved state (charge limit from this config, curves and
+# lighting) come back. `power set`, `battery limit` without `charge_limit`, and the contents of
+# `fan set` are NOT reverted.
+# Actions are `rogctl` commands (not shell; `mux set` is not allowed). Status: `rogctl rules`.
 #
 # [[rule]]
 # name = "juego"
-# process = "steam"            # o una lista; nombre exacto de /proc/<pid>/comm (máx. 15 caracteres)
+# process = "steam"            # or a list; exact name from /proc/<pid>/comm (max 15 characters)
 # actions = ["profile set performance"]
 #
 # [[rule]]
 # name = "calor"
-# cpu_temp_above = 95          # °C: activa con >= 95 y desactiva por debajo de 95 - hysteresis
+# cpu_temp_above = 95          # °C: activates at >= 95 and deactivates below 95 - hysteresis
 # hysteresis = 5
 # actions = ["profile set quiet"]

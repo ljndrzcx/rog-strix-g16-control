@@ -1,3 +1,3 @@
-Volcado de diagnóstico generado con rogctl probe --dump el 2026-12-13.
-Usable como raíz simulada: rogctl --sys-root <este directorio> ...
-Solo contiene archivos de texto de la lista blanca de rogd (sin seriales, UUID ni identificadores).
+Diagnostic dump generated with rogctl probe --dump on 2026-12-13.
+Usable as a simulated root: rogctl --sys-root <this directory> ...
+It only contains text files from rogd's allowlist (no serials, UUIDs or identifiers).

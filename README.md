@@ -2,33 +2,33 @@
 
 > **English** | [Español](README.es.md)
 
-Lightweight Rust daemon, CLI, and TUI for controlling ASUS ROG/TUF laptops on Linux without depending on `asusd` or `asusctl`. Instead of maintaining a hardcoded per-model database, it detects available hardware capabilities at runtime (`rogctl caps`) across `sysfs`, `hidraw`, and `evdev`: power profiles, power limits (`PPT`/`TGP`), battery charge limits, fan curves, GPU MUX, Aura/LampArray RGB lighting, and dedicated hotkey remapping.
+Lightweight Rust daemon, CLI, and TUI for controlling ASUS ROG/TUF laptops on Linux without `asusd` or `asusctl`. Instead of using a per-model database, it detects each laptop's hardware capabilities at runtime (`rogctl caps`) across `sysfs`, `hidraw`, and `evdev`. It manages profiles, power limits (`PPT`/`TGP`), charge limits, fan curves, GPU MUX, Aura/LampArray RGB lighting, and M4/M5/Copilot keys.
 
 ![rog-tui: Aura tab and 8 LEDs](docs/img/rog-aura.png)
 
 ## Components
 
-- **`rogd`**: root daemon listening on `/run/rogd.sock` (`0660`, group `wheel` by default). Switches power profiles on AC/battery changes, maintains the battery charge limit, applies custom fan curves and power limits (`PPT`/`TGP`), drives Aura/LampArray LEDs over `hidraw`, and remaps M4, M5, and Copilot keys via `evdev`/`uinput`.
-- **`rogctl`**: command-line client. Talks to the daemon over the Unix socket and can also run directly with `sudo` when the daemon is stopped.
-- **`rog-tui`**: terminal interface built with `ratatui` (Neo-Win98 style, light or dark following Plasma 6) for live telemetry, RGB control, power/GPU settings, and fan curves.
+- **`rogd`**: root daemon listening on `/run/rogd.sock` (`0660`, group `wheel` by default). It switches profiles on AC/battery changes, keeps the charge limit, and applies fan curves and power limits (`PPT`/`TGP`). It also drives Aura/LampArray LEDs over `hidraw` and remaps M4, M5, and Copilot keys over `evdev`/`uinput`.
+- **`rogctl`**: command-line client. It talks to `rogd` over the Unix socket and can run directly with `sudo` when the daemon is stopped.
+- **`rog-tui`**: terminal interface built with `ratatui` (Neo-Win98 style, light or dark following Plasma 6). It shows live telemetry and controls RGB lighting, power/GPU settings, and fan curves.
 
 ![rog-tui: fan curve editor](docs/img/rog-fans.png)
 
 ## Scope and Requirements
 
-- **Capability-based ROG/TUF support**: the daemon inspects what the kernel exposes on each laptop and enables only those features (`rogctl caps`). See [ADR 0005](docs/adr/0005-soporte-rog-tuf-por-capacidades.md).
-- **Tested hardware**: the ASUS ROG Strix G16 (`G614PR`) is currently the **only tested** model. Other ROG/TUF laptops are untested until reported by users. External ASUS peripherals (mice, external keyboards, Ally) are intentionally ignored.
-- **Kernel ≥ 6.19**: required for power limits (`PPT`/`TGP`) and GPU MUX via the mainline `asus-armoury` driver.
-- **Mutual exclusion with `asusd`**: do not run `asusd` alongside `rogd`, as both access the same hardware interfaces. Stop and disable `asusd` first.
-- **`uinput` module**: required to inject remapped key events (M4/M5/Copilot).
+- **Capability-based ROG/TUF support**: `rogd` inspects what the kernel exposes on each laptop and enables only those capabilities (`rogctl caps`). See [ADR 0005](docs/adr/0005-capability-based-rog-tuf-support.md).
+- **Tested hardware**: the ASUS ROG Strix G16 (`G614PR`) is the **only tested** model so far. Other ROG/TUF laptops remain untested until users report results. The daemon ignores external ASUS peripherals (mice, external keyboards, Ally).
+- **Kernel ≥ 6.19**: required for power limits (`PPT`/`TGP`) and GPU MUX through the mainline `asus-armoury` driver.
+- **Mutual exclusion with `asusd`**: do not run `asusd` alongside `rogd`, because both access the same hardware interfaces. Stop and disable `asusd` first.
+- **`uinput` module**: required to inject remapped key events (M4, M5, Copilot).
 
 ## Model Compatibility Matrix
 
 Status definitions:
 
-- **tested**: verified directly on physical hardware by the maintainer.
+- **tested**: verified by the maintainer on physical hardware.
 - **community**: confirmed by a user with `rogctl caps` and `sudo rogctl probe` output.
-- **no data**: relies on dynamic kernel detection; not yet verified on real hardware.
+- **no data**: detected dynamically from the kernel; not yet verified on physical hardware.
 
 | Model | `board_name` | Status | Notes |
 | :--- | :--- | :--- | :--- |
@@ -36,7 +36,7 @@ Status definitions:
 | Other ASUS ROG (Strix / Zephyrus / Flow) | — | **no data** | Dynamic detection via `rogctl caps`; reports welcome |
 | ASUS TUF Gaming series | — | **no data** | Dynamic detection via `rogctl caps`; reports welcome |
 
-*(No community-verified models have been submitted yet.)*
+*(No community reports yet.)*
 
 ### Contributing a Model
 
@@ -48,7 +48,7 @@ rogctl caps
 sudo rogctl probe
 ```
 
-Include a brief note on what works or fails (profiles, charge limit, fan curves, Aura/LampArray, hotkeys) so the model can be added to the matrix with **community** status.
+Note what works or fails (profiles, charge limit, fan curves, Aura/LampArray, keys). We will add the model to the matrix as **community**.
 
 ## Installation
 
@@ -71,7 +71,7 @@ services.rogd = {
 
 ### Arch Linux (AUR / PKGBUILD)
 
-A `PKGBUILD` is provided in [`dist/arch/PKGBUILD`](dist/arch/PKGBUILD) (declares `conflicts=('asusctl')`):
+Build and install from [`dist/arch/PKGBUILD`](dist/arch/PKGBUILD) (declares `conflicts=('asusctl')`):
 
 ```bash
 cd dist/arch
@@ -81,10 +81,9 @@ sudo systemctl enable --now rogd.service
 
 ### Debian / Ubuntu (`.deb`)
 
-A `cargo-deb` metadata template and maintainer scripts are in [`dist/deb/`](dist/deb/) (declares `conflicts = "asusctl"`):
+Build a `.deb` package with `cargo-deb` using the maintainer scripts in [`dist/deb/`](dist/deb/) (`Cargo.toml` includes `[package.metadata.deb]` with `conflicts = "asusctl"`):
 
 ```bash
-# After adding [package.metadata.deb] from dist/deb/cargo-deb.toml to Cargo.toml:
 cargo install cargo-deb
 cargo deb --locked
 sudo apt install ./target/debian/rogd_*.deb
@@ -94,7 +93,7 @@ sudo systemctl enable --now rogd.service
 
 ### Fedora / RHEL / openSUSE (`.rpm`)
 
-An RPM spec file is provided in [`dist/rpm/rogd.spec`](dist/rpm/rogd.spec) (declares `Conflicts: asusctl`):
+Build an RPM from [`dist/rpm/rogd.spec`](dist/rpm/rogd.spec) (declares `Conflicts: asusctl`):
 
 ```bash
 rpmbuild -bb dist/rpm/rogd.spec
@@ -140,15 +139,15 @@ Run `rogctl --help` for the full command list (`power`, `mux`, `fan set`, `keys-
 
 ### Diagnostics & Migration (`doctor`, `migrate-asusctl`)
 
-- `rogctl doctor [--config <path>]` verifies the environment (kernel ≥ 6.19, `asus-armoury`, `uinput`, conflicting `asusd`/`supergfxd` processes, socket permissions/group, and detected capabilities) and exits `1` if any check fails.
-- `rogctl migrate-asusctl [--write] [--config <path>]` reads `/etc/asusd/*.ron` (best-effort) and prints a proposed config and diff. By default it does **not** write anything; `--write` updates the config and leaves a `.bak` backup. On NixOS (when the target config is in `/nix/store`), it never writes and instead suggests the equivalent `services.rogd.*` options.
+- `rogctl doctor [--config <path>]` checks the kernel (≥ 6.19), `asus-armoury`, `uinput`, conflicting `asusd`/`supergfxd` processes, socket permissions, and detected capabilities. It exits `1` if any check fails.
+- `rogctl migrate-asusctl [--write] [--config <path>]` reads `/etc/asusd/*.ron` and prints a proposed config and diff without writing. Pass `--write` to update the config and save a `.bak` backup. On NixOS (when the target config is in `/nix/store`), it never writes and prints equivalent `services.rogd.*` options instead.
 
 ### Automatic Rules (`[[rule]]`)
 
-You can define `[[rule]]` blocks at the end of `/etc/rogd/config.toml` (see [`config.example.toml`](config.example.toml)) matching AC state (`ac`), running processes (`process`, matching `/proc/<pid>/comm`), or CPU temperature (`cpu_temp_above` with `hysteresis`). Conditions combine with AND, and the **last** matching rule in the file wins; check the active one with `rogctl rules`.
+Define `[[rule]]` blocks at the end of `/etc/rogd/config.toml` (see [`config.example.toml`](config.example.toml)). Rules match AC state (`ac`), running processes (`process`, matching `/proc/<pid>/comm`), or CPU temperature (`cpu_temp_above` with `hysteresis`). Conditions combine with AND, and the **last** matching rule wins. Run `rogctl rules` to inspect the active rule.
 
-- Rule `actions` are **`rogctl` protocol commands**, never shell commands, and `mux set` is not allowed.
-- When a rule stops matching, the daemon restores the AC/battery profile, the configured `charge_limit`, and the saved lighting state. It does **not** revert `power set`, `battery limit` (if `charge_limit` is not set in the config), or `fan set` curve points.
+- Rule `actions` are **`rogctl` protocol commands**, never shell commands, and cannot run `mux set`.
+- When a rule stops matching, `rogd` restores the AC or battery profile, the configured `charge_limit`, and the saved lighting state. It does **not** revert `power set`, `fan set` curve points, or `battery limit` (unless `charge_limit` is set in the config).
 
 ## `rog-tui` Keybindings
 
@@ -168,14 +167,14 @@ The TUI needs a terminal of at least **110×30**; smaller windows show a message
 
 ## Testing Without ASUS Hardware
 
-Both `rogd` and `rogctl` accept `--sys-root <dir>` (testing only; `/` is rejected) to read `/sys`, `/dev`, `/proc`, and `/etc` from a fixture directory without touching real hardware. In simulated mode, `rogd` requires its own `--config` with `socket_path` and `state_path` outside `/run` and `/var/lib`, and `rogctl --socket <path>` talks to that socket.
+Both `rogd` and `rogctl` accept `--sys-root <dir>` (for testing only; `/` is rejected). This option reads `/sys`, `/dev`, `/proc`, and `/etc` from a fixture directory without touching real hardware. In simulated mode, `rogd` requires its own `--config` with `socket_path` and `state_path` outside `/run` and `/var/lib`; `rogctl --socket <path>` connects to that socket.
 
 ```bash
 cargo test --test sim                          # runs the simulated daemon/CLI integration suite
 rogctl probe --dump ./my-board-dump            # dumps hardware sysfs tree without serials
 ```
 
-If you own another ASUS ROG/TUF laptop, you can help expand test coverage by generating a dump with `rogctl probe --dump <dir>` — **review the dumped files before uploading** to make sure no personal data is present, and attach it to an issue.
+If you own another ASUS ROG or TUF laptop, run `rogctl probe --dump <dir>` to help expand test coverage. **Review the dumped files before uploading** to confirm no personal data is present, then attach them to an issue.
 
 ## Technical Documentation
 

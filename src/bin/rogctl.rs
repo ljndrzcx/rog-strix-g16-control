@@ -13,7 +13,7 @@ use rogd::{doctor, migrate};
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // Globales de prueba: `--sys-root` redirige /sys, /dev, /proc y /etc; `--socket` evita el socket de producción.
+    // Test globals: `--sys-root` redirects /sys, /dev, /proc and /etc; `--socket` avoids the production socket.
     let (sys_root, socket_opt) = match (take_opt(&mut args, "--sys-root"), take_opt(&mut args, "--socket")) {
         (Ok(r), Ok(s)) => (r, s),
         (Err(e), _) | (_, Err(e)) => {
@@ -35,7 +35,7 @@ fn main() {
     match args[0].as_str() {
         "tui" => {
             if let Err(e) = rogd::tui::run_tui() {
-                eprintln!("Error en TUI: {e}");
+                eprintln!("TUI error: {e}");
                 std::process::exit(1);
             }
             return;
@@ -44,7 +44,7 @@ fn main() {
             print!("{}", format_status());
             return;
         }
-        // Solo lectura de sysfs: no necesita daemon ni root.
+        // Read-only sysfs access: needs neither the daemon nor root.
         "caps" => {
             print!("{}", rogd::caps::Capabilities::detect().to_text());
             return;
@@ -92,12 +92,12 @@ fn main() {
         std::process::exit(1);
     });
 
-    // Intentar primero hablar con el daemon `rogd` por Unix socket.
-    // Con `--socket` se usa tal cual; con solo `--sys-root` el socket por defecto cae bajo la raíz falsa, nunca el real.
+    // Try the `rogd` daemon over its Unix socket first.
+    // `--socket` is used as given; with only `--sys-root` the default socket falls under the fake root, never the real one.
     let conn = socket_opt.as_deref().map_or_else(client::connect, |p| client::connect_to(Path::new(p)));
     if let Ok(stream) = conn {
-        // Ya conectado, un fallo de transporte no se reintenta en directo: el daemon pudo haberlo aplicado
-        // (p. ej. `profile next` ciclaría dos veces).
+        // Once connected, a transport failure is not retried directly: the daemon may have applied it
+        // (e.g. `profile next` would cycle twice).
         match client::request(stream, &cmd) {
             Ok(Ok(body)) => println!("{body}"),
             Ok(Err(body)) => {
@@ -105,32 +105,32 @@ fn main() {
                 std::process::exit(1);
             }
             Err(e) => {
-                eprintln!("Error hablando con el daemon: {e}");
+                eprintln!("Error talking to the daemon: {e}");
                 std::process::exit(1);
             }
         }
         return;
     }
 
-    // Fallback directo (útil al probar con `sudo rogctl ...` sin daemon corriendo).
+    // Direct fallback (useful when testing with `sudo rogctl ...` without a running daemon).
     match cmd.execute() {
         Ok(out) => println!("{out}"),
         Err(err) => {
             eprintln!("Error: {err}");
-            eprintln!("(Si recibes 'Permission denied', inicia el servicio rogd o ejecuta con sudo)");
+            eprintln!("(If you get 'Permission denied', start the rogd service or run with sudo)");
             std::process::exit(1);
         }
     }
 }
 
-/// Valor de `--config <ruta>` o la ruta por defecto del daemon.
+/// Value of `--config <path>` or the daemon's default path.
 fn config_arg(args: &[String]) -> String {
     args.windows(2).find(|w| w[0] == "--config").map_or_else(|| migrate::DEFAULT_CONFIG.to_string(), |w| w[1].clone())
 }
 
 fn run_dump(dir: &str) {
     match rogd::probe::dump(Path::new(dir)) {
-        Ok(r) => println!("Volcado en {dir}: {} archivos copiados, {} omitidos (ilegibles, grandes o no texto).", r.copied, r.skipped),
+        Ok(r) => println!("Dump in {dir}: {} files copied, {} skipped (unreadable, large or non-text).", r.copied, r.skipped),
         Err(e) => {
             eprintln!("Error: {e}");
             std::process::exit(1);
@@ -139,7 +139,7 @@ fn run_dump(dir: &str) {
 }
 
 fn run_probe() {
-    println!("=== Diagnóstico HID ASUS N-KEY ===");
+    println!("=== ASUS N-KEY HID diagnostics ===");
     let hids = discover_asus_hid();
     for h in &hids {
         println!(
@@ -152,7 +152,7 @@ fn run_probe() {
     }
     match probe_lamparray() {
         Ok(info) => {
-            println!("  LampArray OK: {} LEDs físicos detectados", info.lamp_count);
+            println!("  LampArray OK: {} physical LEDs detected", info.lamp_count);
             let hex: Vec<String> = info.raw_prefix.iter().map(|b| format!("{b:02x}")).collect();
             println!("  LampArrayAttributesReport: {}", hex.join(" "));
             if let Ok(leds) = probe_lamparray_leds(info.lamp_count) {
@@ -165,11 +165,11 @@ fn run_probe() {
             }
         }
         Err(e) => {
-            println!("  LampArray probe falló: {e} (requiere root/sudo para abrir /dev/hidraw*)");
+            println!("  LampArray probe failed: {e} (needs root/sudo to open /dev/hidraw*)");
         }
     }
 
-    println!("\n=== Dispositivos de entrada ASUS (evdev) ===");
+    println!("\n=== ASUS input devices (evdev) ===");
     for dev in discover_asus_inputs() {
         println!(
             "  {} | kbd={} | {}:{} | {}",
@@ -185,11 +185,11 @@ fn run_probe() {
 fn run_keys_debug() {
     let devs = discover_asus_inputs();
     if devs.is_empty() {
-        eprintln!("No se encontraron dispositivos de entrada ASUS.");
+        eprintln!("No ASUS input devices found.");
         std::process::exit(1);
     }
-    println!("Escuchando eventos EV_KEY en {} dispositivos ASUS.", devs.len());
-    println!("Pulsa M4, M5, tecla ROG y Copilot (Ctrl+C para salir):\n");
+    println!("Listening for EV_KEY events on {} ASUS devices.", devs.len());
+    println!("Press M4, M5, the ROG key and Copilot (Ctrl+C to quit):\n");
 
     let (tx, rx) = mpsc::channel::<String>();
     let mut opened = 0;
@@ -219,13 +219,13 @@ fn run_keys_debug() {
                 });
             }
             Err(e) => {
-                eprintln!("No se pudo abrir {}: {e}", dev.event_path.display());
+                eprintln!("Could not open {}: {e}", dev.event_path.display());
             }
         }
     }
 
     if opened == 0 {
-        eprintln!("Ningún dispositivo abierto. Ejecuta con: sudo rogctl keys-debug");
+        eprintln!("No device opened. Run with: sudo rogctl keys-debug");
         std::process::exit(1);
     }
     drop(tx);
@@ -236,36 +236,36 @@ fn run_keys_debug() {
 
 fn print_help() {
     println!(
-        "rogctl — Control de portátiles ASUS ROG/TUF (referencia: ROG Strix G16 G614PR)
+        "rogctl — control for ASUS ROG/TUF laptops (reference: ROG Strix G16 G614PR)
 
-USO:
-  rogctl status                              Muestra estado completo (fans, temps, PPT/TGP, batería, HID)
-  rogctl caps                                Lista qué controla este equipo (perfiles, ventiladores, Aura…)
-  rogctl doctor [--config <ruta>]            Diagnóstico local (kernel, asus-armoury, uinput, asusd, socket); sale 1 si hay FALLO
-  rogctl migrate-asusctl [--write] [--config <ruta>]
-                                             Propone tu config desde /etc/asusd/*.ron y muestra el diff (--write guarda con .bak)
-  rogctl probe                               Inspecciona interfaces HID (Aura + LampArray) y nodos evdev
-  rogctl probe --dump <dir>                  Copia a <dir> un volcado sin seriales, usable como --sys-root (dir nuevo o vacío)
-  rogctl keys-debug                          Captura en vivo keycodes de M4, M5, ROG y Copilot (requiere sudo)
+USAGE:
+  rogctl status                              Show full status (fans, temps, PPT/TGP, battery, HID)
+  rogctl caps                                List what this machine controls (profiles, fans, Aura…)
+  rogctl doctor [--config <path>]            Local diagnostics (kernel, asus-armoury, uinput, asusd, socket); exits 1 on FAIL
+  rogctl migrate-asusctl [--write] [--config <path>]
+                                             Propose your config from /etc/asusd/*.ron and show the diff (--write saves with .bak)
+  rogctl probe                               Inspect HID interfaces (Aura + LampArray) and evdev nodes
+  rogctl probe --dump <dir>                  Copy a serial-free dump to <dir>, usable as --sys-root (new or empty dir)
+  rogctl keys-debug                          Live capture of M4, M5, ROG and Copilot keycodes (needs sudo)
 
   rogctl profile [get|next|set <quiet|balanced|performance>]
   rogctl battery limit <40..100>
-  rogctl power set <atributo> <valor>        Atributos de asus-armoury que liste `rogctl caps` (ppt_pl1_spl, nv_tgp…)
+  rogctl power set <attribute> <value>       asus-armoury attributes listed by `rogctl caps` (ppt_pl1_spl, nv_tgp…)
   rogctl mux [status|set <dedicated|hybrid>]
   rogctl fan auto
   rogctl fan set <cpu|gpu|mid> <t1:p1,...,t8:p8>
 
-  rogctl aura brightness <0..3>              Brillo teclado directo por HID 0x5a
+  rogctl aura brightness <0..3>              Keyboard brightness directly over HID 0x5a
   rogctl aura color <RRGGBB> [static|breathe|cycle|wave|pulse] [low|med|high] [all|key1..key4|lightbar]
-  rogctl aura lamparray <RRGGBB> [0..255]    Color sólido vía HID LampArray (0x59)
-  rogctl aura leds <id:RRGGBB,...>           Color por LED (hasta 8) vía HID LampArray
-  rogctl aura autonomous <on|off>            Cambia LampArray AutonomousMode (on=Aura 0x5d, off=host)
+  rogctl aura lamparray <RRGGBB> [0..255]    Solid color via HID LampArray (0x59)
+  rogctl aura leds <id:RRGGBB,...>           Per-LED color (up to 8) via HID LampArray
+  rogctl aura autonomous <on|off>            Toggle LampArray AutonomousMode (on=Aura 0x5d, off=host)
 
-  rogctl restore                             Reaplica límite de carga, curvas y RGB guardados (requiere el daemon)
-  rogctl rules                               Regla automática activa y lista de reglas (requiere el daemon)
+  rogctl restore                             Reapply saved charge limit, curves and RGB (needs the daemon)
+  rogctl rules                               Active automatic rule and rule list (needs the daemon)
 
-OPCIONES GLOBALES (solo para pruebas, antes o después del subcomando):
-  --sys-root <dir>                           Usa <dir> como raíz de /sys, /dev, /proc y /etc (hardware simulado)
-  --socket <ruta>                            Habla con el daemon en ese socket (sin esto y con --sys-root: <dir>/run/rogd.sock)"
+GLOBAL OPTIONS (for testing only, before or after the subcommand):
+  --sys-root <dir>                           Use <dir> as the root of /sys, /dev, /proc and /etc (simulated hardware)
+  --socket <path>                            Talk to the daemon on that socket (without it and with --sys-root: <dir>/run/rogd.sock)"
     );
 }

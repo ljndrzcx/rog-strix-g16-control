@@ -19,35 +19,35 @@ impl ThemeMode {
     }
 }
 
-/// Paleta Neo-Win98 alineada con Win98Classic (Light) y Win98Dark (Dark) de Plasma 6.
+/// Neo-Win98 palette aligned with Plasma 6's Win98Classic (Light) and Win98Dark (Dark).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub mode: ThemeMode,
-    /// Fondo de ventana / chrome (`#c0c0c0` / `#2b2b2b`).
+    /// Window background / chrome (`#c0c0c0` / `#2b2b2b`).
     pub window_bg: Color,
-    /// Superficies secundarias / chrome alterno (`#d4d0c8` / `#363636`).
+    /// Secondary surfaces / alternate chrome (`#d4d0c8` / `#363636`).
     pub window_alt: Color,
-    /// Fondo de paneles de contenido, listas y gráficos (`#ffffff` / `#1c1c1c`).
+    /// Background of content panels, lists and charts (`#ffffff` / `#1c1c1c`).
     pub view_bg: Color,
-    /// Texto principal (`#000000` / `#e6e6e6`).
+    /// Primary text (`#000000` / `#e6e6e6`).
     pub fg: Color,
-    /// Texto secundario / etiquetas / ejes (`#808080` / `#969696`).
+    /// Secondary text / labels / axes (`#808080` / `#969696`).
     pub muted: Color,
-    /// Bordes rectos 3D (`#808080` / `#555555`).
+    /// Square 3D borders (`#808080` / `#555555`).
     pub border: Color,
-    /// Barra de título activa / selección / tabs activos (`#000080`).
+    /// Active title bar / selection / active tabs (`#000080`).
     pub title_bg: Color,
-    /// Fin degradado de barra de título / acento secundario (`#1084d0`).
+    /// Title bar gradient end / secondary accent (`#1084d0`).
     pub title_bg_end: Color,
-    /// Acento retro / métricas secundarias (`#008080` / `#6eb9ff`).
+    /// Retro accent / secondary metrics (`#008080` / `#6eb9ff`).
     pub accent_alt: Color,
-    /// Texto sobre acento / selección (`#ffffff`).
+    /// Text on accent / selection (`#ffffff`).
     pub on_accent: Color,
-    /// Estados semánticos de alto contraste.
+    /// High-contrast semantic states.
     pub ok: Color,
     pub warn: Color,
     pub err: Color,
-    /// Canales RGB con contraste adaptado al fondo de la vista.
+    /// RGB channels with contrast adapted to the view background.
     pub rgb_r: Color,
     pub rgb_g: Color,
     pub rgb_b: Color,
@@ -106,7 +106,7 @@ impl Theme {
     }
 }
 
-/// Ruta estándar de `kdeglobals` respetando `XDG_CONFIG_HOME`.
+/// Standard `kdeglobals` path, honouring `XDG_CONFIG_HOME`.
 pub fn default_kdeglobals_path() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.trim().is_empty() {
@@ -117,9 +117,9 @@ pub fn default_kdeglobals_path() -> PathBuf {
     PathBuf::from(home).join(".config/kdeglobals")
 }
 
-/// Detecta el modo Light/Dark a partir del contenido de `kdeglobals`.
-/// Prioriza la luminancia de `[Colors:Window] BackgroundNormal=R,G,B` porque
-/// `plasma-apply-lookandfeel` puede omitir `[General] ColorScheme`.
+/// Detects Light/Dark mode from the contents of `kdeglobals`.
+/// Prefers the luminance of `[Colors:Window] BackgroundNormal=R,G,B` because
+/// `plasma-apply-lookandfeel` may omit `[General] ColorScheme`.
 pub fn parse_kdeglobals_mode(content: &str) -> Option<ThemeMode> {
     let mut section = "";
     let mut window_bg_mode: Option<ThemeMode> = None;
@@ -190,7 +190,7 @@ pub fn detect_mode_from_path(path: &Path) -> ThemeMode {
         .unwrap_or(ThemeMode::Dark)
 }
 
-/// Observa cambios en `kdeglobals` comparando `(mtime, len)` sin dependencias extra.
+/// Watches `kdeglobals` for changes by comparing `(mtime, len)`, with no extra dependencies.
 #[derive(Debug, Clone)]
 pub struct ThemeWatcher {
     path: PathBuf,
@@ -213,8 +213,8 @@ impl ThemeWatcher {
         self.mode = mode;
     }
 
-    /// Re-lee `kdeglobals` solo si cambió su timestamp o tamaño.
-    /// Devuelve `true` si el modo activo cambió.
+    /// Re-reads `kdeglobals` only if its timestamp or size changed.
+    /// Returns `true` if the active mode changed.
     pub fn refresh(&mut self) -> bool {
         let next_stamp = file_stamp(&self.path);
         if next_stamp == self.stamp {
@@ -294,13 +294,13 @@ BackgroundNormal=192,192,192
         assert_eq!(watcher.mode(), ThemeMode::Dark);
         assert!(!watcher.refresh());
 
-        // Simular cambio de Plasma a Light (diferente tamaño y/o mtime)
+        // Simulate Plasma switching to Light (different size and/or mtime)
         fs::write(&path, "[Colors:Window]\nBackgroundNormal=192,192,192\n").unwrap();
         assert!(watcher.refresh());
         assert_eq!(watcher.mode(), ThemeMode::Light);
         assert!(!watcher.refresh());
 
-        // Volver a Dark
+        // Back to Dark
         fs::write(&path, "[Colors:Window]\nBackgroundNormal=43,43,43\n").unwrap();
         assert!(watcher.refresh());
         assert_eq!(watcher.mode(), ThemeMode::Dark);

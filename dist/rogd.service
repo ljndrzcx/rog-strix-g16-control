@@ -1,4 +1,4 @@
-# Mismos ajustes de endurecimiento que nix/module.nix; ajusta ExecStart a la ruta de tu paquete.
+# Same hardening settings as nix/module.nix; adjust ExecStart to your package's path.
 [Unit]
 Description=ASUS ROG/TUF control daemon (rogd)
 After=systemd-udevd.service
@@ -8,12 +8,12 @@ Conflicts=asusd.service
 ExecStart=/usr/bin/rogd --config /etc/rogd/config.toml
 Restart=on-failure
 RestartSec=2
-# Crea /var/lib/rogd (state.json). No hay RuntimeDirectory: el socket es /run/rogd.sock, no un subdirectorio.
+# Creates /var/lib/rogd (state.json). There is no RuntimeDirectory: the socket is /run/rogd.sock, not in a subdirectory.
 StateDirectory=rogd
 
-# Endurecimiento. Faltan a propósito ProtectKernelTunables, PrivateDevices y DevicePolicy=closed:
-# el daemon escribe en /sys (asus-armoury, hwmon, power_supply, platform_profile) y en /dev (hidraw, uinput, input).
-# Las acciones m4_action/m5_action con `sh -c` heredan este sandbox: sin escritura fuera de ReadWritePaths ni $HOME.
+# Hardening. ProtectKernelTunables, PrivateDevices and DevicePolicy=closed are deliberately absent:
+# the daemon writes to /sys (asus-armoury, hwmon, power_supply, platform_profile) and /dev (hidraw, uinput, input).
+# m4_action/m5_action commands run with `sh -c` inherit this sandbox: no writes outside ReadWritePaths or $HOME.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

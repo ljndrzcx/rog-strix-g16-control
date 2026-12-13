@@ -1,4 +1,4 @@
-//! `rogctl doctor`: diagnóstico local de solo lectura (sin daemon, root ni subprocesos).
+//! `rogctl doctor`: read-only local diagnostics (no daemon, root or subprocesses).
 
 use std::collections::HashSet;
 use std::fs;
@@ -23,7 +23,7 @@ pub enum Level {
 pub struct Check {
     pub level: Level,
     pub text: String,
-    /// Solución en una línea; vacía si es `Ok`.
+    /// One-line fix; empty when `Ok`.
     pub fix: String,
 }
 
@@ -37,8 +37,8 @@ impl Check {
     pub fn line(&self) -> String {
         let tag = match self.level {
             Level::Ok => "OK    ",
-            Level::Warn => "AVISO ",
-            Level::Fail => "FALLO ",
+            Level::Warn => "WARN  ",
+            Level::Fail => "FAIL  ",
         };
         if self.fix.is_empty() {
             format!("{tag} {}", self.text)
@@ -48,7 +48,7 @@ impl Check {
     }
 }
 
-/// `6.19.0-foo` / `7.3.8` / `6.8` → `(mayor, menor)`; tolera sufijos pegados (`6.19rc1`).
+/// `6.19.0-foo` / `7.3.8` / `6.8` → `(major, minor)`; tolerates attached suffixes (`6.19rc1`).
 pub fn parse_kernel(s: &str) -> Option<(u32, u32)> {
     let mut it = s.trim().split('.');
     let num = |p: &str| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok();
@@ -62,24 +62,24 @@ fn check_kernel() -> Check {
     let rel = raw.trim();
     match parse_kernel(rel) {
         Some(v) if v >= MIN_KERNEL => Check::ok(format!("kernel {rel} (>= {}.{})", MIN_KERNEL.0, MIN_KERNEL.1)),
-        Some(_) => Check::new(Level::Fail, format!("kernel {rel} es anterior a {}.{}", MIN_KERNEL.0, MIN_KERNEL.1), "actualiza el kernel (asus-armoury llegó en 6.19)"),
-        None => Check::new(Level::Warn, "no se pudo leer la versión del kernel", "comprueba `uname -r` a mano (se necesita >= 6.19)"),
+        Some(_) => Check::new(Level::Fail, format!("kernel {rel} is older than {}.{}", MIN_KERNEL.0, MIN_KERNEL.1), "update the kernel (asus-armoury landed in 6.19)"),
+        None => Check::new(Level::Warn, "could not read the kernel version", "check `uname -r` by hand (>= 6.19 is required)"),
     }
 }
 
 fn check_armoury() -> Check {
     if sys_path("/sys/class/firmware-attributes/asus-armoury/attributes").is_dir() {
-        Check::ok("asus-armoury presente")
+        Check::ok("asus-armoury present")
     } else {
-        Check::new(Level::Fail, "asus-armoury ausente", "usa un kernel >= 6.19 con asus-wmi en un portátil ASUS ROG/TUF")
+        Check::new(Level::Fail, "asus-armoury missing", "use a kernel >= 6.19 with asus-wmi on an ASUS ROG/TUF laptop")
     }
 }
 
 fn check_uinput() -> Check {
     if sys_path("/dev/uinput").exists() {
-        Check::ok("/dev/uinput disponible")
+        Check::ok("/dev/uinput available")
     } else {
-        Check::new(Level::Warn, "/dev/uinput no existe (el remapeo de Copilot no funcionará)", "ejecuta `modprobe uinput` y añádelo a /etc/modules-load.d/")
+        Check::new(Level::Warn, "/dev/uinput does not exist (Copilot remapping will not work)", "run `modprobe uinput` and add it to /etc/modules-load.d/")
     }
 }
 
@@ -87,15 +87,15 @@ fn check_rivals(comms: &HashSet<String>) -> Vec<Check> {
     let mut v = Vec::new();
     for (name, level) in [("asusd", Level::Fail), ("supergfxd", Level::Warn)] {
         v.push(if comms.contains(name) {
-            Check::new(level, format!("{name} está en ejecución"), format!("`systemctl disable --now {name}` (o `rogctl migrate-asusctl` para traer su config)"))
+            Check::new(level, format!("{name} is running"), format!("`systemctl disable --now {name}` (or `rogctl migrate-asusctl` to bring over its config)"))
         } else {
-            Check::ok(format!("{name} no está en ejecución"))
+            Check::ok(format!("{name} is not running"))
         });
     }
     v
 }
 
-/// Nombre del grupo con ese gid en el contenido de `/etc/group`; líneas malformadas se saltan.
+/// Name of the group with that gid in the contents of `/etc/group`; malformed lines are skipped.
 pub fn group_name(content: &str, gid: u32) -> Option<String> {
     content.lines().find_map(|l| {
         let mut p = l.split(':');
@@ -108,9 +108,9 @@ pub fn group_name(content: &str, gid: u32) -> Option<String> {
 fn check_socket(socket: &str) -> Check {
     let path = sys_path(socket);
     match UnixStream::connect(&path) {
-        Ok(_) => Check::ok(format!("daemon accesible en {socket}")),
+        Ok(_) => Check::ok(format!("daemon reachable at {socket}")),
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            Check::new(Level::Warn, format!("no existe {socket} (el daemon no corre; rogctl actuará en directo, solo como root)"), "`systemctl enable --now rogd`")
+            Check::new(Level::Warn, format!("{socket} does not exist (the daemon is not running; rogctl will act directly, as root only)"), "`systemctl enable --now rogd`")
         }
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             let gid = fs::metadata(&path).map(|m| m.gid()).ok();
@@ -119,18 +119,18 @@ fn check_socket(socket: &str) -> Check {
                 name.unwrap_or_else(|| format!("gid {g}"))
             });
             match group {
-                Some(g) => Check::new(Level::Fail, format!("sin permiso en {socket}: tu usuaria no está en el grupo '{g}'"), format!("`sudo usermod -aG {g} $USER` y vuelve a iniciar sesión")),
-                None => Check::new(Level::Fail, format!("sin permiso en {socket}"), "comprueba el grupo y modo del socket con `ls -l`"),
+                Some(g) => Check::new(Level::Fail, format!("no permission on {socket}: your user is not in group '{g}'"), format!("`sudo usermod -aG {g} $USER` and log in again")),
+                None => Check::new(Level::Fail, format!("no permission on {socket}"), "check the socket's group and mode with `ls -l`"),
             }
         }
-        Err(e) => Check::new(Level::Warn, format!("{socket} existe pero no responde ({e})"), "reinicia el daemon: `systemctl restart rogd`"),
+        Err(e) => Check::new(Level::Warn, format!("{socket} exists but does not respond ({e})"), "restart the daemon: `systemctl restart rogd`"),
     }
 }
 
 fn check_caps(c: &Capabilities) -> Check {
-    let have = |b: bool| if b { "sí" } else { "no" };
+    let have = |b: bool| if b { "yes" } else { "no" };
     Check::ok(format!(
-        "equipo {}: perfiles {}, límite de carga {}, armoury {}, curvas {}, Aura {}, teclas {}",
+        "machine {}: profiles {}, charge limit {}, armoury {}, curves {}, Aura {}, keys {}",
         c.board,
         if c.profiles.is_empty() { "no".to_string() } else { c.profiles.join("/") },
         have(c.charge_limit),
@@ -141,7 +141,7 @@ fn check_caps(c: &Capabilities) -> Check {
     ))
 }
 
-/// Ejecuta todas las comprobaciones; `socket` es la ruta del socket (`socket_path` de la config).
+/// Runs all checks; `socket` is the socket path (`socket_path` from the config).
 pub fn run(socket: &str) -> Vec<Check> {
     let mut v = vec![check_kernel(), check_armoury(), check_uinput()];
     v.extend(check_rivals(&scan_comms()));
@@ -150,7 +150,7 @@ pub fn run(socket: &str) -> Vec<Check> {
     v
 }
 
-/// Texto para imprimir y código de salida (1 si hay algún FALLO).
+/// Text to print and exit code (1 if any FAIL).
 pub fn report(checks: &[Check]) -> (String, i32) {
     let text = checks.iter().map(|c| c.line() + "\n").collect::<String>();
     (text, i32::from(checks.iter().any(|c| c.level == Level::Fail)))
@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(parse_kernel("7.3.8\n"), Some((7, 3)));
         assert_eq!(parse_kernel("6.8"), Some((6, 8)));
         assert_eq!(parse_kernel("6.19rc1"), Some((6, 19)));
-        assert_eq!(parse_kernel("basura"), None);
+        assert_eq!(parse_kernel("garbage"), None);
         assert_eq!(parse_kernel(""), None);
         assert_eq!(parse_kernel("6"), None);
     }
@@ -189,7 +189,7 @@ mod tests {
         assert!(levels(&checks).iter().all(|l| *l == Level::Ok), "{}", report(&checks).0);
         let (text, code) = report(&checks);
         assert_eq!(code, 0);
-        assert!(text.contains("equipo G614PR") && text.contains("OK     kernel 6.19.2-arch1"), "{text}");
+        assert!(text.contains("machine G614PR") && text.contains("OK     kernel 6.19.2-arch1"), "{text}");
         drop(l);
     }
 
@@ -199,9 +199,9 @@ mod tests {
         let checks = run("/run/rogd.sock");
         let (text, code) = report(&checks);
         assert_eq!(code, 1);
-        assert!(text.contains("AVISO  no se pudo leer la versión del kernel"), "{text}");
-        assert!(text.contains("FALLO  asus-armoury ausente ->") && text.contains("AVISO  /dev/uinput"), "{text}");
-        assert!(text.contains("AVISO  no existe /run/rogd.sock"), "{text}");
+        assert!(text.contains("WARN   could not read the kernel version"), "{text}");
+        assert!(text.contains("FAIL   asus-armoury missing ->") && text.contains("WARN   /dev/uinput"), "{text}");
+        assert!(text.contains("WARN   /run/rogd.sock does not exist"), "{text}");
     }
 
     #[test]
@@ -210,7 +210,7 @@ mod tests {
         r.write("/proc/sys/kernel/osrelease", "6.18.9\n");
         let c = check_kernel();
         assert_eq!(c.level, Level::Fail);
-        assert!(c.line().starts_with("FALLO ") && c.line().contains("->"));
+        assert!(c.line().starts_with("FAIL ") && c.line().contains("->"));
     }
 
     #[test]
@@ -229,16 +229,16 @@ mod tests {
         let sock = r.path("/run/s.sock");
         let l = UnixListener::bind(&sock).unwrap();
         assert_eq!(check_socket("/run/s.sock").level, Level::Ok);
-        drop(l); // el archivo queda sin escucha: conexión rechazada
+        drop(l); // the file stays with no listener: connection refused
         assert_eq!(check_socket("/run/s.sock").level, Level::Warn);
-        // Sin permiso: el grupo sale de /etc/group a partir del gid del socket.
+        // No permission: the group comes from /etc/group via the socket's gid.
         let gid = fs::metadata(&sock).unwrap().gid();
-        r.write("/etc/group", &format!("malformada\nrogqa:x:{gid}:\n"));
+        r.write("/etc/group", &format!("malformed\nrogqa:x:{gid}:\n"));
         fs::set_permissions(&sock, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(1) != 0 {
             let c = check_socket("/run/s.sock");
             assert_eq!(c.level, Level::Fail);
-            assert!(c.line().contains("grupo 'rogqa'") && c.line().contains("usermod -aG rogqa"), "{}", c.line());
+            assert!(c.line().contains("group 'rogqa'") && c.line().contains("usermod -aG rogqa"), "{}", c.line());
         }
     }
 

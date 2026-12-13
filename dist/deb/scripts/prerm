@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-# Parar antes de borrar los binarios (en postrm ya no existen).
+# Stop before removing the binaries (they no longer exist in postrm).
 if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl stop rogd.service || true
     systemctl disable rogd.service || true

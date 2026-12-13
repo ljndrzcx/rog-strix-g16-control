@@ -5,24 +5,24 @@ use crate::input::evdev::{KEY_F16, KEY_PROG1, KEY_PROG3, KEY_PROG4};
 use crate::protocol::Command;
 use crate::sysfs::profile::PlatformProfile;
 
-/// El kernel trunca `/proc/<pid>/comm` a 15 bytes (TASK_COMM_LEN - 1).
+/// The kernel truncates `/proc/<pid>/comm` to 15 bytes (TASK_COMM_LEN - 1).
 const COMM_MAX: usize = 15;
 
-/// Regla de perfil automático (`[[rule]]`): condiciones con AND y acciones del protocolo.
+/// Automatic profile rule (`[[rule]]`): AND-ed conditions and protocol actions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     pub name: String,
     pub ac: Option<bool>,
-    /// Coincide si corre alguno (nombre exacto de `comm`, ya truncado a 15 bytes).
+    /// Matches if any is running (exact `comm` name, already truncated to 15 bytes).
     pub process: Vec<String>,
-    /// Sube con `temp >= N` y baja con `temp < N - hysteresis`.
+    /// Turns on at `temp >= N` and off at `temp < N - hysteresis`.
     pub cpu_temp_above: Option<u8>,
     pub hysteresis: u8,
     pub actions: Vec<Command>,
 }
 
 impl Rule {
-    /// Condiciones en texto, para `rules`.
+    /// Conditions as text, for `rules`.
     pub fn conditions(&self) -> String {
         let mut c = Vec::new();
         if let Some(ac) = self.ac {
@@ -80,8 +80,8 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Carga un archivo `key = value` (subconjunto plano de TOML) más bloques `[[rule]]`.
-    /// Sin archivo, defaults; una regla inválida es error (el daemon no arranca con reglas a medias).
+    /// Loads a `key = value` file (flat subset of TOML) plus `[[rule]]` blocks.
+    /// No file means defaults; an invalid rule is an error (the daemon doesn't start with half-valid rules).
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         match fs::read_to_string(path) {
             Ok(content) => Self::parse(&content),
@@ -104,7 +104,7 @@ impl Config {
                 if in_rule {
                     raws.push(RawRule::default());
                 } else if line.starts_with("[[") {
-                    return Err(format!("Tabla desconocida '{line}' (solo existe [[rule]])"));
+                    return Err(format!("Unknown table '{line}' (only [[rule]] exists)"));
                 }
                 continue;
             }
@@ -114,14 +114,14 @@ impl Config {
             let key = k.trim();
             if in_rule {
                 let mut text = v.to_string();
-                // Una lista puede ocupar varias líneas: se junta hasta que cierre.
+                // A list can span several lines: keep joining until it closes.
                 let n = raws.len();
                 let value = if text.trim_start().starts_with('[') {
                     loop {
-                        match parse_str_list(&text).map_err(|e| format!("regla #{n}: {key}: {e}"))? {
+                        match parse_str_list(&text).map_err(|e| format!("rule #{n}: {key}: {e}"))? {
                             Some(list) => break list,
                             None => {
-                                let more = lines.next().ok_or_else(|| format!("regla #{n}: {key}: lista sin cerrar"))?;
+                                let more = lines.next().ok_or_else(|| format!("rule #{n}: {key}: unclosed list"))?;
                                 text.push('\n');
                                 text.push_str(more);
                             }
@@ -131,7 +131,7 @@ impl Config {
                     vec![parse_value(&text)]
                 };
                 if let Some(r) = raws.last_mut() {
-                    r.set(key, value).map_err(|e| format!("regla #{n}: {e}"))?;
+                    r.set(key, value).map_err(|e| format!("rule #{n}: {e}"))?;
                 }
                 continue;
             }
@@ -162,7 +162,7 @@ impl Config {
         for (i, raw) in raws.into_iter().enumerate() {
             let rule = raw.finish(i + 1)?;
             if cfg.rules.iter().any(|r| r.name == rule.name) {
-                return Err(format!("regla '{}': nombre repetido", rule.name));
+                return Err(format!("rule '{}': duplicate name", rule.name));
             }
             cfg.rules.push(rule);
         }
@@ -170,7 +170,7 @@ impl Config {
     }
 }
 
-/// Claves de un `[[rule]]` tal como llegan, sin validar todavía.
+/// Keys of a `[[rule]]` as they arrive, not yet validated.
 #[derive(Default)]
 struct RawRule {
     name: Option<String>,
@@ -184,7 +184,7 @@ struct RawRule {
 impl RawRule {
     fn set(&mut self, key: &str, mut v: Vec<String>) -> Result<(), String> {
         let one = |v: &mut Vec<String>| -> Result<String, String> {
-            if v.len() == 1 { Ok(v.remove(0)) } else { Err(format!("{key} espera un solo valor")) }
+            if v.len() == 1 { Ok(v.remove(0)) } else { Err(format!("{key} expects a single value")) }
         };
         match key {
             "name" => self.name = Some(one(&mut v)?),
@@ -192,62 +192,62 @@ impl RawRule {
                 self.ac = Some(match one(&mut v)?.as_str() {
                     "true" => true,
                     "false" => false,
-                    o => return Err(format!("ac inválido '{o}' (true o false)")),
+                    o => return Err(format!("invalid ac '{o}' (true or false)")),
                 })
             }
             "process" => self.process = v,
             "cpu_temp_above" => {
                 let s = one(&mut v)?;
-                self.cpu_temp_above = Some(s.parse().map_err(|_| format!("cpu_temp_above inválido '{s}' (entero 0..255 °C)"))?);
+                self.cpu_temp_above = Some(s.parse().map_err(|_| format!("invalid cpu_temp_above '{s}' (integer 0..255 °C)"))?);
             }
             "hysteresis" => {
                 let s = one(&mut v)?;
-                self.hysteresis = Some(s.parse().map_err(|_| format!("hysteresis inválido '{s}' (entero 0..255 °C)"))?);
+                self.hysteresis = Some(s.parse().map_err(|_| format!("invalid hysteresis '{s}' (integer 0..255 °C)"))?);
             }
             "actions" => self.actions = v,
-            other => return Err(format!("clave desconocida '{other}'")),
+            other => return Err(format!("unknown key '{other}'")),
         }
         Ok(())
     }
 
     fn finish(self, n: usize) -> Result<Rule, String> {
-        let name = self.name.ok_or_else(|| format!("regla #{n}: falta name"))?;
-        let bad = |m: &str| format!("regla '{name}': {m}");
+        let name = self.name.ok_or_else(|| format!("rule #{n}: missing name"))?;
+        let bad = |m: &str| format!("rule '{name}': {m}");
         if name.is_empty() || !name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-')) {
-            return Err(format!("regla #{n}: name '{name}' inválido (solo a-z, 0-9, _ y -)"));
+            return Err(format!("rule #{n}: invalid name '{name}' (only a-z, 0-9, _ and -)"));
         }
         if self.ac.is_none() && self.process.is_empty() && self.cpu_temp_above.is_none() {
-            return Err(bad("necesita al menos una condición (ac, process o cpu_temp_above)"));
+            return Err(bad("needs at least one condition (ac, process or cpu_temp_above)"));
         }
         if self.hysteresis.is_some() && self.cpu_temp_above.is_none() {
-            return Err(bad("hysteresis sin cpu_temp_above"));
+            return Err(bad("hysteresis without cpu_temp_above"));
         }
         let mut process = Vec::new();
         for p in self.process {
             if p.is_empty() || p.contains('\n') {
-                return Err(bad("process vacío o con salto de línea"));
+                return Err(bad("empty process or contains a newline"));
             }
             if p.len() > COMM_MAX {
-                // Se corta en límite de carácter: `comm` nunca trae más de 15 bytes.
+                // Cut at a character boundary: `comm` never holds more than 15 bytes.
                 let cut = (0..=COMM_MAX).rev().find(|&i| p.is_char_boundary(i)).unwrap_or(0);
-                eprintln!("[rogd] Aviso: regla '{name}': process '{p}' supera {COMM_MAX} caracteres; el kernel trunca comm, se compara '{}'", &p[..cut]);
+                eprintln!("[rogd] Warning: rule '{name}': process '{p}' exceeds {COMM_MAX} characters; the kernel truncates comm, comparing '{}'", &p[..cut]);
                 process.push(p[..cut].to_string());
             } else {
                 process.push(p);
             }
         }
         if self.actions.is_empty() {
-            return Err(bad("actions vacío"));
+            return Err(bad("empty actions"));
         }
         let mut actions = Vec::new();
         for line in &self.actions {
-            let cmd = Command::parse(line).map_err(|e| bad(&format!("acción '{line}': {e}")))?;
+            let cmd = Command::parse(line).map_err(|e| bad(&format!("action '{line}': {e}")))?;
             if cmd == Command::Restore || cmd.is_query() {
-                return Err(bad(&format!("acción '{line}' no permitida (restore y los comandos de solo lectura no cambian nada)")));
+                return Err(bad(&format!("action '{line}' not allowed (restore and read-only commands change nothing)")));
             }
-            // El MUX pide reinicio y no se revierte al desactivarse: no puede cambiar solo por un proceso o la temperatura.
+            // The MUX needs a reboot and isn't reverted when the rule deactivates: it must not change on its own because of a process or the temperature.
             if matches!(cmd, Command::MuxSet(_)) {
-                return Err(bad(&format!("acción '{line}' no permitida (el MUX requiere reinicio)")));
+                return Err(bad(&format!("action '{line}' not allowed (the MUX requires a reboot)")));
             }
             actions.push(cmd);
         }
@@ -255,10 +255,10 @@ impl RawRule {
     }
 }
 
-/// Lista TOML de cadenas (puede abarcar varias líneas). `Ok(None)` = aún sin cerrar.
+/// TOML list of strings (may span several lines). `Ok(None)` = not closed yet.
 fn parse_str_list(s: &str) -> Result<Option<Vec<String>>, String> {
     let mut c = s.trim_start().chars();
-    c.next(); // el '[' lo comprobó el llamador
+    c.next(); // the caller already checked the '['
     let mut out = Vec::new();
     loop {
         match c.next() {
@@ -281,13 +281,13 @@ fn parse_str_list(s: &str) -> Result<Option<Vec<String>>, String> {
                 }
                 out.push(v);
             }
-            Some(o) => return Err(format!("elemento inválido '{o}' en la lista (usa comillas)")),
+            Some(o) => return Err(format!("invalid element '{o}' in the list (use quotes)")),
         }
     }
 }
 
-/// Valor TOML de una línea: "básico" (escapes \\ \" \n \t), 'literal' o desnudo hasta `#`.
-/// Cortar en `#` antes de mirar las comillas perdía `"#ff0033"` y los comandos con `#`.
+/// Single-line TOML value: "basic" (escapes \\ \" \n \t), 'literal' or bare up to `#`.
+/// Cutting at `#` before looking at the quotes lost `"#ff0033"` and commands containing `#`.
 fn parse_value(raw: &str) -> String {
     let raw = raw.trim();
     let mut chars = raw.chars();
@@ -298,7 +298,7 @@ fn parse_value(raw: &str) -> String {
     }
 }
 
-/// Cuerpo de una cadena básica tras la comilla de apertura; `true` si encontró la de cierre.
+/// Body of a basic string after the opening quote; `true` if the closing quote was found.
 fn take_basic(chars: &mut impl Iterator<Item = char>) -> (String, bool) {
     let mut out = String::new();
     while let Some(c) = chars.next() {
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(parse_value(r##" "sh -c 'echo #1'" "##), "sh -c 'echo #1'");
         assert_eq!(parse_value(r##""notify-send \"M4\" \\ x\tz""##), "notify-send \"M4\" \\ x\tz");
         assert_eq!(parse_value(r"'lit \n' # c"), r"lit \n");
-        assert_eq!(parse_value(" 80 # límite"), "80");
+        assert_eq!(parse_value(" 80 # limit"), "80");
     }
 
     #[test]
@@ -346,13 +346,13 @@ mod tests {
         let p = std::env::temp_dir().join(format!("rog_cfg_{}.toml", std::process::id()));
         fs::write(
             &p,
-            "# comentario\n[seccion]\ninitial_aura_color = \"#ff0033\"\nm4_action = \"sh -c 'notify-send hola'\"\ncharge_limit = 70 # tope\n",
+            "# comment\n[section]\ninitial_aura_color = \"#ff0033\"\nm4_action = \"sh -c 'notify-send hello'\"\ncharge_limit = 70 # cap\n",
         )
         .unwrap();
         let c = Config::load(&p).unwrap();
         let _ = fs::remove_file(&p);
         assert_eq!(c.initial_aura_color.as_deref(), Some("#ff0033"));
-        assert_eq!(c.m4_action, "sh -c 'notify-send hola'");
+        assert_eq!(c.m4_action, "sh -c 'notify-send hello'");
         assert_eq!(c.charge_limit, Some(70));
     }
 }
@@ -402,8 +402,8 @@ mod load_tests {
             "initial_aura_color = \"\"\n",
             "initial_aura_mode = \"wave\"\n",
             "initial_kbd_brightness = 3\n",
-            "sin_igual\n",
-            "otra = 1\n",
+            "no_equals\n",
+            "other = 1\n",
         ));
         assert_eq!((c.socket_path.as_str(), c.socket_group.as_str(), c.state_path.as_str()), ("/tmp/s.sock", "users", "/tmp/st.json"));
         assert_eq!((c.ac_profile, c.bat_profile), (Some(PlatformProfile::Balanced), None));
@@ -421,11 +421,11 @@ mod load_tests {
 
     #[test]
     fn value_edge_cases() {
-        assert_eq!(parse_value(r#""sin cierre"#), "sin cierre");
-        assert_eq!(parse_value(r#""barra final \"#), "barra final ");
-        assert_eq!(parse_value("'sin cierre"), "sin cierre");
+        assert_eq!(parse_value(r#""unclosed"#), "unclosed");
+        assert_eq!(parse_value(r#""trailing slash \"#), "trailing slash ");
+        assert_eq!(parse_value("'unclosed"), "unclosed");
         assert_eq!(parse_value("  "), "");
-        assert_eq!(parse_value(r#""a" resto"#), "a");
+        assert_eq!(parse_value(r#""a" rest"#), "a");
         assert_eq!(parse_u16_list("[1, x, 70000, 3]"), vec![1, 3]);
         assert!(parse_u16_list("[]").is_empty());
     }
@@ -440,7 +440,7 @@ mod rule_tests {
     #[test]
     fn parses_rules_in_file_order_with_lists_and_defaults() {
         let c = Config::parse(&format!(
-            "charge_limit = 70\n{GAME}\n[[rule]]\nname = \"calor_2\" # nota\nac = false\nprocess = [\"a\", 'b' # c\n  , \"x,y\"]\ncpu_temp_above = 95\nhysteresis = 3\nactions = [\n  \"profile set quiet\",\n  \"fan auto\", # ventiladores\n]\n"
+            "charge_limit = 70\n{GAME}\n[[rule]]\nname = \"calor_2\" # note\nac = false\nprocess = [\"a\", 'b' # c\n  , \"x,y\"]\ncpu_temp_above = 95\nhysteresis = 3\nactions = [\n  \"profile set quiet\",\n  \"fan auto\", # fans\n]\n"
         ))
         .unwrap();
         assert_eq!(c.charge_limit, Some(70));
@@ -459,24 +459,24 @@ mod rule_tests {
     fn invalid_rules_are_config_errors() {
         let err = |body: &str| Config::parse(&format!("[[rule]]\n{body}")).unwrap_err();
         let act = "actions = [\"profile set quiet\"]\n";
-        assert!(err(&format!("ac = true\n{act}")).contains("falta name"));
-        assert!(err(&format!("name = \"Juego\"\nac = true\n{act}")).contains("name 'Juego' inválido"));
-        assert!(err(&format!("name = \"\"\nac = true\n{act}")).contains("inválido"));
-        assert!(err(&format!("name = \"a\"\n{act}")).contains("al menos una condición"));
-        assert!(err(&format!("name = \"a\"\nhysteresis = 3\nac = true\n{act}")).contains("hysteresis sin cpu_temp_above"));
-        assert!(err("name = \"a\"\nac = true\n").contains("actions vacío"));
-        assert!(err("name = \"a\"\nac = yes\nactions = [\"fan auto\"]\n").contains("ac inválido 'yes'"));
-        assert!(err("name = \"a\"\nac = true\ncpu_temp_above = x\nactions = [\"fan auto\"]\n").contains("cpu_temp_above inválido"));
-        assert!(err("name = \"a\"\nac = true\nfoo = 1\nactions = [\"fan auto\"]\n").contains("clave desconocida 'foo'"));
-        assert!(err("name = \"a\"\nac = true\nactions = [\"profile set max\"]\n").contains("acción 'profile set max': Perfil inválido 'max'"));
+        assert!(err(&format!("ac = true\n{act}")).contains("missing name"));
+        assert!(err(&format!("name = \"Juego\"\nac = true\n{act}")).contains("invalid name 'Juego'"));
+        assert!(err(&format!("name = \"\"\nac = true\n{act}")).contains("invalid"));
+        assert!(err(&format!("name = \"a\"\n{act}")).contains("at least one condition"));
+        assert!(err(&format!("name = \"a\"\nhysteresis = 3\nac = true\n{act}")).contains("hysteresis without cpu_temp_above"));
+        assert!(err("name = \"a\"\nac = true\n").contains("empty actions"));
+        assert!(err("name = \"a\"\nac = yes\nactions = [\"fan auto\"]\n").contains("invalid ac 'yes'"));
+        assert!(err("name = \"a\"\nac = true\ncpu_temp_above = x\nactions = [\"fan auto\"]\n").contains("invalid cpu_temp_above"));
+        assert!(err("name = \"a\"\nac = true\nfoo = 1\nactions = [\"fan auto\"]\n").contains("unknown key 'foo'"));
+        assert!(err("name = \"a\"\nac = true\nactions = [\"profile set max\"]\n").contains("action 'profile set max': Invalid profile 'max'"));
         for bad in ["restore", "status", "caps", "rules", "profile get", "mux get", "mux set dedicated"] {
-            assert!(err(&format!("name = \"a\"\nac = true\nactions = [\"{bad}\"]\n")).contains("no permitida"), "{bad}");
+            assert!(err(&format!("name = \"a\"\nac = true\nactions = [\"{bad}\"]\n")).contains("not allowed"), "{bad}");
         }
-        assert!(err("name = \"a\"\nac = true\nactions = [\"fan auto\"").contains("lista sin cerrar"));
-        assert!(err("name = \"a\"\nac = true\nactions = [fan]\n").contains("usa comillas"));
-        assert!(err("name = \"a\"\nprocess = [\"\"]\nactions = [\"fan auto\"]\n").contains("process vacío"));
-        assert!(Config::parse(&format!("{GAME}{GAME}")).unwrap_err().contains("nombre repetido"));
-        assert!(Config::parse("[[regla]]\n").unwrap_err().contains("Tabla desconocida"));
+        assert!(err("name = \"a\"\nac = true\nactions = [\"fan auto\"").contains("unclosed list"));
+        assert!(err("name = \"a\"\nac = true\nactions = [fan]\n").contains("use quotes"));
+        assert!(err("name = \"a\"\nprocess = [\"\"]\nactions = [\"fan auto\"]\n").contains("empty process"));
+        assert!(Config::parse(&format!("{GAME}{GAME}")).unwrap_err().contains("duplicate name"));
+        assert!(Config::parse("[[rules]]\n").unwrap_err().contains("Unknown table"));
     }
 
     #[test]

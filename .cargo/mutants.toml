@@ -1,5 +1,5 @@
-# Fuera del alcance de cargo-mutants: necesitan ioctl reales sobre /dev/uinput o
-# /dev/hidraw, una TTY interactiva, o solo imprimen a stdout / terminan el proceso.
+# Out of cargo-mutants' scope: they need real ioctls on /dev/uinput or
+# /dev/hidraw, an interactive TTY, or they only print to stdout / terminate the process.
 exclude_re = [
     '\bmain\b',
     "run_tui",

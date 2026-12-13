@@ -1,6 +1,6 @@
 fn main() {
     if let Err(e) = rogd::tui::run_tui() {
-        eprintln!("Error en rog-tui: {e}");
+        eprintln!("rog-tui error: {e}");
         std::process::exit(1);
     }
 }

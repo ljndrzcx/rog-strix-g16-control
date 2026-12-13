@@ -5,11 +5,11 @@ __pycache__/
 *.pyc
 .vscode/
 
-# Coordinación interna entre agentes (no va al repo público)
+# Internal coordination between agents (not for the public repo)
 gates.md
 .briefs/
 
-# Secretos y registros
+# Secrets and logs
 .env
 .env.*
 !.env.example

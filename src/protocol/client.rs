@@ -3,7 +3,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{Command, DEFAULT_SOCKET};
+use super::{Command, DEFAULT_SOCKET, LEGACY_SOCKET};
 use crate::sysfs::sys_path;
 
 /// Holgado para `restore` tras suspender; sin timeout un daemon colgado bloqueaba al cliente para siempre.
@@ -11,7 +11,11 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Conecta con el daemon. Un error aquí significa "no hay daemon": el comando no llegó a enviarse.
 pub fn connect() -> io::Result<UnixStream> {
-    connect_to(&sys_path(DEFAULT_SOCKET))
+    match connect_to(&sys_path(DEFAULT_SOCKET)) {
+        // Solo si no existe el socket nuevo: un daemon viejo (pre-rogd) puede seguir escuchando en la ruta antigua.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => connect_to(&sys_path(LEGACY_SOCKET)).map_err(|_| e),
+        r => r,
+    }
 }
 
 /// Como `connect`, pero a un socket concreto (`rogctl --socket`, solo pruebas); la ruta se usa tal cual.
@@ -78,6 +82,29 @@ mod tests {
         assert_eq!(send(&Command::AuraBrightness(2)).unwrap(), Err("mal".into()));
         assert_eq!(send(&Command::FanAuto).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(srv.join().unwrap(), ["profile get\n", "aura brightness 2\n", "fan auto\n"]);
+    }
+
+    #[test]
+    fn falls_back_to_legacy_socket_only_when_new_one_is_missing() {
+        let r = FakeRoot::new();
+        r.mkdir("/run");
+        let legacy = UnixListener::bind(r.path(LEGACY_SOCKET)).unwrap();
+        let srv = thread::spawn(move || {
+            let (s, _) = legacy.accept().unwrap();
+            BufReader::new(&s).read_line(&mut String::new()).unwrap();
+            (&s).write_all(b"OK\nviejo\n").unwrap();
+        });
+        assert_eq!(send(&Command::Status).unwrap(), Ok("viejo".into()));
+        srv.join().unwrap();
+        // Con el socket nuevo presente se usa siempre ese, aunque el viejo siga ahí.
+        let new = UnixListener::bind(r.path(DEFAULT_SOCKET)).unwrap();
+        let srv = thread::spawn(move || {
+            let (s, _) = new.accept().unwrap();
+            BufReader::new(&s).read_line(&mut String::new()).unwrap();
+            (&s).write_all(b"OK\nnuevo\n").unwrap();
+        });
+        assert_eq!(send(&Command::Status).unwrap(), Ok("nuevo".into()));
+        srv.join().unwrap();
     }
 
     #[test]

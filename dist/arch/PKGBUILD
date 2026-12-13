@@ -36,10 +36,10 @@ check() {
 
 package() {
     cd "rog-strix-g16-control-$pkgver"
-    install -Dm755 target/release/rog-g614d "$pkgdir/usr/bin/rog-g614d"
+    install -Dm755 target/release/rogd "$pkgdir/usr/bin/rogd"
     install -Dm755 target/release/rogctl "$pkgdir/usr/bin/rogctl"
     install -Dm755 target/release/rog-tui "$pkgdir/usr/bin/rog-tui"
-    install -Dm644 dist/rog-g614d.service "$pkgdir/usr/lib/systemd/system/rog-g614d.service"
+    install -Dm644 dist/rogd.service "$pkgdir/usr/lib/systemd/system/rogd.service"
     install -Dm644 config.example.toml "$pkgdir/etc/rog-g614/config.toml"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

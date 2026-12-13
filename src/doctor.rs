@@ -110,7 +110,7 @@ fn check_socket(socket: &str) -> Check {
     match UnixStream::connect(&path) {
         Ok(_) => Check::ok(format!("daemon accesible en {socket}")),
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            Check::new(Level::Warn, format!("no existe {socket} (el daemon no corre; rogctl actuará en directo, solo como root)"), "`systemctl enable --now rog-g614d`")
+            Check::new(Level::Warn, format!("no existe {socket} (el daemon no corre; rogctl actuará en directo, solo como root)"), "`systemctl enable --now rogd`")
         }
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             let gid = fs::metadata(&path).map(|m| m.gid()).ok();
@@ -123,7 +123,7 @@ fn check_socket(socket: &str) -> Check {
                 None => Check::new(Level::Fail, format!("sin permiso en {socket}"), "comprueba el grupo y modo del socket con `ls -l`"),
             }
         }
-        Err(e) => Check::new(Level::Warn, format!("{socket} existe pero no responde ({e})"), "reinicia el daemon: `systemctl restart rog-g614d`"),
+        Err(e) => Check::new(Level::Warn, format!("{socket} existe pero no responde ({e})"), "reinicia el daemon: `systemctl restart rogd`"),
     }
 }
 
@@ -184,8 +184,8 @@ mod tests {
         let r = laptop();
         r.write("/proc/sys/kernel/osrelease", "6.19.2-arch1\n").write("/dev/uinput", "").write("/proc/5/comm", "bash\n");
         r.mkdir("/run");
-        let l = UnixListener::bind(r.path("/run/rog-g614d.sock")).unwrap();
-        let checks = run("/run/rog-g614d.sock");
+        let l = UnixListener::bind(r.path("/run/rogd.sock")).unwrap();
+        let checks = run("/run/rogd.sock");
         assert!(levels(&checks).iter().all(|l| *l == Level::Ok), "{}", report(&checks).0);
         let (text, code) = report(&checks);
         assert_eq!(code, 0);
@@ -196,12 +196,12 @@ mod tests {
     #[test]
     fn empty_machine_fails_with_fixes() {
         let _r = FakeRoot::new();
-        let checks = run("/run/rog-g614d.sock");
+        let checks = run("/run/rogd.sock");
         let (text, code) = report(&checks);
         assert_eq!(code, 1);
         assert!(text.contains("AVISO  no se pudo leer la versión del kernel"), "{text}");
         assert!(text.contains("FALLO  asus-armoury ausente ->") && text.contains("AVISO  /dev/uinput"), "{text}");
-        assert!(text.contains("AVISO  no existe /run/rog-g614d.sock"), "{text}");
+        assert!(text.contains("AVISO  no existe /run/rogd.sock"), "{text}");
     }
 
     #[test]

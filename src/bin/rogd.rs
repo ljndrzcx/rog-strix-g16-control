@@ -21,7 +21,7 @@ use rog_g614::input::evdev::{
 };
 use rog_g614::input::mapper::CopilotMapper;
 use rog_g614::procs::scan_comms;
-use rog_g614::protocol::{Command, PersistSlot};
+use rog_g614::protocol::{Command, PersistSlot, DEFAULT_SOCKET, LEGACY_SOCKET};
 use rog_g614::sysfs::{battery, fans, profile, set_process_root, sys_path, take_opt};
 
 /// Plazo total para recibir la línea (no por lectura): un goteo de bytes no puede retener el accept secuencial.
@@ -94,12 +94,12 @@ fn main() {
     // Modo simulado: todo acceso a /sys, /dev y /proc cae bajo esa raíz (debe fijarse antes de crear hilos).
     let simulated = match sys_root_arg(&mut args) {
         Ok(Some(root)) => {
-            eprintln!("[rog-g614d] MODO SIMULADO (--sys-root {root}): no se toca el hardware real");
+            eprintln!("[rogd] MODO SIMULADO (--sys-root {root}): no se toca el hardware real");
             true
         }
         Ok(None) => false,
         Err(e) => {
-            eprintln!("[rog-g614d] {e}");
+            eprintln!("[rogd] {e}");
             std::process::exit(2);
         }
     };
@@ -110,25 +110,25 @@ fn main() {
         .unwrap_or("/etc/rog-g614/config.toml");
 
     let cfg = Arc::new(Config::load(cfg_path).unwrap_or_else(|e| {
-        eprintln!("[rog-g614d] Error fatal en la configuración {cfg_path}: {e}");
+        eprintln!("[rogd] Error fatal en la configuración {cfg_path}: {e}");
         std::process::exit(1);
     }));
     // El socket y el estado no pasan por --sys-root: con los de producción, la simulación borraría el socket real.
     if simulated {
         if let Some(msg) = production_paths_in_sim(&cfg) {
-            eprintln!("[rog-g614d] {msg}");
+            eprintln!("[rogd] {msg}");
             std::process::exit(2);
         }
     }
     let (fatal, warn) = rival_check(&scan_comms());
     if let Some(msg) = warn {
-        eprintln!("[rog-g614d] Aviso: {msg}");
+        eprintln!("[rogd] Aviso: {msg}");
     }
     if let Some(msg) = fatal {
-        eprintln!("[rog-g614d] Error fatal: {msg}");
+        eprintln!("[rogd] Error fatal: {msg}");
         std::process::exit(1);
     }
-    eprintln!("[rog-g614d] Iniciando daemon (config: {cfg_path})");
+    eprintln!("[rogd] Iniciando daemon (config: {cfg_path})");
 
     let persisted = Arc::new(Mutex::new(PersistedState::load(Path::new(&cfg.state_path))));
     let last_profile = Arc::new(Mutex::new(profile::read_profile().ok()));
@@ -164,7 +164,7 @@ fn main() {
             if let Some(kbd) = discover_asus_inputs().into_iter().find(|d| d.is_keyboard) {
                 if let Err(e) = run_copilot_remapper(&kbd.event_path) {
                     eprintln!(
-                        "[rog-g614d] Remapper Copilot desconectado en {}: {e} (reintentando en 2s)",
+                        "[rogd] Remapper Copilot desconectado en {}: {e} (reintentando en 2s)",
                         kbd.event_path.display()
                     );
                 }
@@ -202,7 +202,7 @@ fn main() {
                     let act_c = Arc::clone(&active_paths);
                     thread::spawn(move || {
                         if let Err(e) = run_hotkey_listener(&path, &cfg_c, &br_c, &lp_c, &st_c) {
-                            eprintln!("[rog-g614d] Hotkey listener desconectado en {}: {e}", path.display());
+                            eprintln!("[rogd] Hotkey listener desconectado en {}: {e}", path.display());
                         }
                         if let Ok(mut guard) = act_c.lock() {
                             guard.retain(|x| x != &p_str);
@@ -220,17 +220,40 @@ fn main() {
         let _ = fs::remove_file(sock_path);
     }
     let listener = UnixListener::bind(sock_path).unwrap_or_else(|e| {
-        eprintln!("[rog-g614d] Error fatal al crear socket {}: {e}", sock_path.display());
+        eprintln!("[rogd] Error fatal al crear socket {}: {e}", sock_path.display());
         std::process::exit(1);
     });
     configure_socket_permissions(sock_path, &cfg.socket_group);
-    eprintln!("[rog-g614d] Escuchando en {}", sock_path.display());
+    eprintln!("[rogd] Escuchando en {}", sock_path.display());
+    if cfg.socket_path == DEFAULT_SOCKET {
+        link_legacy_socket(Path::new(LEGACY_SOCKET), sock_path);
+    }
 
     for stream in listener.incoming() {
         match stream {
             Ok(s) => handle_client(s, &cfg, &last_profile, &persisted, &kbd_brightness, &active_rule),
-            Err(e) => eprintln!("[rog-g614d] Error aceptando conexión: {e}"),
+            Err(e) => eprintln!("[rogd] Error aceptando conexión: {e}"),
         }
+    }
+}
+
+/// Symlink de compatibilidad `/run/rog-g614d.sock -> /run/rogd.sock` durante una versión.
+/// Solo reemplaza un symlink o socket previo: nunca borra un archivo regular ni un directorio.
+fn link_legacy_socket(legacy: &Path, target: &Path) {
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(legacy) {
+        Ok(m) if m.file_type().is_symlink() || m.file_type().is_socket() => {
+            let _ = fs::remove_file(legacy);
+        }
+        Ok(_) => {
+            eprintln!("[rogd] Aviso: {} existe y no es socket ni symlink; no se crea el alias", legacy.display());
+            return;
+        }
+        Err(_) => {}
+    }
+    match std::os::unix::fs::symlink(target, legacy) {
+        Ok(()) => eprintln!("[rogd] Alias de compatibilidad: {} -> {}", legacy.display(), target.display()),
+        Err(e) => eprintln!("[rogd] Aviso: no se pudo crear {}: {e}", legacy.display()),
     }
 }
 
@@ -241,12 +264,12 @@ fn configure_socket_permissions(path: &Path, group_name: &str) {
             let rc = unsafe { chown(c_path.as_ptr(), u32::MAX, gid) };
             if rc == 0 {
                 let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
-                eprintln!("[rog-g614d] Socket asegurado: 0660 grupo '{group_name}' (gid={gid})");
+                eprintln!("[rogd] Socket asegurado: 0660 grupo '{group_name}' (gid={gid})");
                 return;
             }
         }
     }
-    eprintln!("[rog-g614d] Aviso: grupo '{group_name}' no encontrado, usando 0660 root:root");
+    eprintln!("[rogd] Aviso: grupo '{group_name}' no encontrado, usando 0660 root:root");
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
 }
 
@@ -272,7 +295,7 @@ fn restore_hardware_state(
 ) {
     if let Some(limit) = cfg.charge_limit {
         if let Err(e) = battery::set_charge_limit(limit) {
-            eprintln!("[rog-g614d] Aviso: no se pudo aplicar charge_limit={limit}: {e}");
+            eprintln!("[rogd] Aviso: no se pudo aplicar charge_limit={limit}: {e}");
         }
     }
     let _ = fans::enable_custom_curves();
@@ -310,7 +333,7 @@ fn restore_hardware_state(
 fn saved_command(line: &str) -> Option<Command> {
     Command::parse(line)
         .or_else(|e| legacy_saved_command(line).ok_or(e))
-        .map_err(|e| eprintln!("[rog-g614d] Aviso: estado guardado inválido '{line}': {e}"))
+        .map_err(|e| eprintln!("[rogd] Aviso: estado guardado inválido '{line}': {e}"))
         .ok()
 }
 
@@ -348,13 +371,13 @@ fn apply_power_profile(
     };
     if let Some(p) = target {
         if let Err(e) = profile::set_profile(p) {
-            eprintln!("[rog-g614d] Aviso: no se pudo aplicar perfil {}: {e}", p.as_str());
+            eprintln!("[rogd] Aviso: no se pudo aplicar perfil {}: {e}", p.as_str());
         } else {
             let _ = fans::enable_custom_curves();
             if let Ok(mut guard) = last_profile.lock() {
                 *guard = Some(p);
             }
-            eprintln!("[rog-g614d] Perfil automático aplicado: {}", p.as_str());
+            eprintln!("[rogd] Perfil automático aplicado: {}", p.as_str());
         }
     }
 }
@@ -448,10 +471,10 @@ impl RuleEngine {
         let name = |i: Option<usize>| i.and_then(|i| cfg.rules.get(i)).map_or("ninguna", |r| r.name.as_str());
         if prev != win {
             if prev.is_some() {
-                eprintln!("[rog-g614d] Regla '{}' desactivada", name(prev));
+                eprintln!("[rogd] Regla '{}' desactivada", name(prev));
             }
             if win.is_some() {
-                eprintln!("[rog-g614d] Regla '{}' activada", name(win));
+                eprintln!("[rogd] Regla '{}' activada", name(win));
             }
         }
         match win {
@@ -478,7 +501,7 @@ impl RuleEngine {
 fn apply_rule(rule: &Rule, last_profile: &Mutex<Option<profile::PlatformProfile>>) {
     for cmd in &rule.actions {
         if let Err(e) = cmd.execute() {
-            eprintln!("[rog-g614d] Aviso: regla '{}': falló '{cmd}': {e}", rule.name);
+            eprintln!("[rogd] Aviso: regla '{}': falló '{cmd}': {e}", rule.name);
         }
     }
     if rule.actions.iter().any(|c| matches!(c, Command::ProfileNext | Command::ProfileSet(_))) {
@@ -493,7 +516,7 @@ fn run_copilot_remapper(path: &Path) -> std::io::Result<()> {
     let mut vkbd = VirtualKeyboard::create("ROG G614PR Virtual Keyboard")?;
     thread::sleep(Duration::from_millis(150));
     grab_device(&file, true)?;
-    eprintln!("[rog-g614d] Remapeo Copilot -> RightCtrl activo en {}", path.display());
+    eprintln!("[rogd] Remapeo Copilot -> RightCtrl activo en {}", path.display());
 
     let mut mapper = CopilotMapper::new();
     let mut frame: Vec<(u16, i32)> = Vec::with_capacity(8);
@@ -528,10 +551,10 @@ fn run_hotkey_listener(
             continue;
         }
         if cfg.m4_keycodes.contains(&ev.code) {
-            eprintln!("[rog-g614d] Tecla M4 detectada (code={}) -> {}", ev.code, cfg.m4_action);
+            eprintln!("[rogd] Tecla M4 detectada (code={}) -> {}", ev.code, cfg.m4_action);
             run_action(&cfg.m4_action, cfg, brightness, last_profile, persisted);
         } else if cfg.m5_keycodes.contains(&ev.code) {
-            eprintln!("[rog-g614d] Tecla M5 detectada (code={}) -> {}", ev.code, cfg.m5_action);
+            eprintln!("[rogd] Tecla M5 detectada (code={}) -> {}", ev.code, cfg.m5_action);
             run_action(&cfg.m5_action, cfg, brightness, last_profile, persisted);
         }
     }
@@ -555,7 +578,7 @@ fn run_action(
                     *guard = current;
                 }
                 if let Some(p) = current {
-                    eprintln!("[rog-g614d] Perfil ya ciclado por firmware a {}", p.as_str());
+                    eprintln!("[rogd] Perfil ya ciclado por firmware a {}", p.as_str());
                 }
                 return;
             }
@@ -565,9 +588,9 @@ fn run_action(
                     if let Ok(mut guard) = last_profile.lock() {
                         *guard = Some(p);
                     }
-                    eprintln!("[rog-g614d] Perfil ciclado a {}", p.as_str());
+                    eprintln!("[rogd] Perfil ciclado a {}", p.as_str());
                 }
-                Err(e) => eprintln!("[rog-g614d] Error ciclando perfil: {e}"),
+                Err(e) => eprintln!("[rogd] Error ciclando perfil: {e}"),
             }
         }
         "cycle_brightness" => {
@@ -575,13 +598,13 @@ fn run_action(
             let next = (cur.min(3) + 1) % 4; // `min`: un valor fuera de 0..=3 desbordaría el +1
             brightness.store(next, Ordering::Relaxed);
             if let Err(e) = set_kbd_brightness(next) {
-                eprintln!("[rog-g614d] Error ajustando brillo teclado: {e}");
+                eprintln!("[rogd] Error ajustando brillo teclado: {e}");
             } else {
                 if let Ok(mut st) = persisted.lock() {
                     st.last_brightness_cmd = Some(Command::AuraBrightness(next).to_string());
                     st.save(Path::new(&cfg.state_path));
                 }
-                eprintln!("[rog-g614d] Brillo teclado ciclado a {next}/3");
+                eprintln!("[rogd] Brillo teclado ciclado a {next}/3");
             }
         }
         "" | "none" => {}
@@ -649,7 +672,7 @@ fn handle_client(
     let line = match read_line_capped(&stream) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("[rog-g614d] {who} petición descartada: {e}");
+            eprintln!("[rogd] {who} petición descartada: {e}");
             if e.kind() == io::ErrorKind::InvalidData {
                 let _ = stream.write_all(format!("ERR\n{e}\n").as_bytes());
             }
@@ -660,14 +683,16 @@ fn handle_client(
         Ok(cmd) => cmd,
         Err(err) => {
             // No se registra el texto recibido: lo controla el cliente.
-            eprintln!("[rog-g614d] {who} petición rechazada: {err}");
+            eprintln!("[rogd] {who} petición rechazada: {err}");
             let _ = stream.write_all(format!("ERR\n{err}\n").as_bytes());
             return;
         }
     };
     // `aura leds` basta por nombre (puede ser larga); `{:?}` escapa control y el recorte acota `power set <attr>`.
     let label = if matches!(cmd, Command::AuraLeds(_)) { "aura leds".to_string() } else { cmd.to_string() };
-    eprintln!("[rog-g614d] {who} cmd={:?}", label.chars().take(120).collect::<String>());
+    if !cmd.is_query() {
+        eprintln!("[rogd] {who} cmd={:?}", label.chars().take(120).collect::<String>());
+    }
 
     if cmd == Command::Restore {
         restore_hardware_state(cfg, persisted, kbd_brightness);
@@ -710,6 +735,30 @@ fn handle_client(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn legacy_socket_alias_replaces_links_and_sockets_but_never_regular_files() {
+        let dir = std::env::temp_dir().join(format!("rogd_legacy_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (target, legacy) = (dir.join("rogd.sock"), dir.join("rog-g614d.sock"));
+        let _l = UnixListener::bind(&target).unwrap();
+
+        std::os::unix::fs::symlink(dir.join("viejo"), &legacy).unwrap(); // symlink colgante
+        link_legacy_socket(&legacy, &target);
+        assert_eq!(fs::read_link(&legacy).unwrap(), target);
+
+        fs::remove_file(&legacy).unwrap();
+        let _old = UnixListener::bind(&legacy).unwrap(); // socket de un daemon viejo
+        link_legacy_socket(&legacy, &target);
+        assert_eq!(fs::read_link(&legacy).unwrap(), target);
+
+        fs::remove_file(&legacy).unwrap();
+        fs::write(&legacy, "dato").unwrap();
+        link_legacy_socket(&legacy, &target);
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), "dato");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn zombie_children() -> usize {
         let me = std::process::id().to_string();

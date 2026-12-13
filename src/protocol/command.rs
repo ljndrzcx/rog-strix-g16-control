@@ -62,6 +62,12 @@ pub enum Command {
 }
 
 impl Command {
+    /// Consultas sin efecto en el hardware. El daemon no las registra (la TUI las sondea cada pocos segundos)
+    /// y no valen como acción de regla.
+    pub fn is_query(&self) -> bool {
+        matches!(self, Self::Status | Self::Caps | Self::Rules | Self::ProfileGet | Self::MuxGet)
+    }
+
     /// Parseo estricto: un opcional ausente toma su valor por defecto, pero uno mal escrito o
     /// un argumento de más es error (antes `aura color ff0033 breath` se aplicaba como `static`).
     pub fn parse(line: &str) -> Result<Self, String> {
@@ -214,8 +220,8 @@ impl Command {
         match self {
             Self::Status => Ok(super::format_status()),
             Self::Caps => Ok(crate::caps::Capabilities::detect().to_text()),
-            Self::Restore => Err("restore requiere el daemon rog-g614d".into()),
-            Self::Rules => Err("rules requiere el daemon rog-g614d".into()),
+            Self::Restore => Err("restore requiere el daemon rogd".into()),
+            Self::Rules => Err("rules requiere el daemon rogd".into()),
             Self::ProfileGet => profile::read_profile().map(|p| p.as_str().to_string()).map_err(e),
             Self::ProfileNext => {
                 let p = profile::cycle_profile().map_err(e)?;
@@ -335,6 +341,16 @@ mod tests {
     use crate::hid::raw::tests::{hid, AURA_DESC, LAMP_DESC};
     use crate::protocol::tests::{laptop, run, ARM, CURVE, PROFILE};
     use crate::sysfs::fake::{FakeRoot, XorShift};
+
+    #[test]
+    fn queries_are_read_only_commands_only() {
+        for q in ["status", "caps", "rules", "profile get", "mux get"] {
+            assert!(Command::parse(q).unwrap().is_query(), "{q}");
+        }
+        for w in ["restore", "profile set quiet", "profile next", "battery limit 80", "fan auto", "mux set hybrid"] {
+            assert!(!Command::parse(w).unwrap().is_query(), "{w}");
+        }
+    }
 
     #[test]
     fn display_is_canonical_and_parses_back() {
@@ -475,8 +491,8 @@ mod tests {
     #[test]
     fn restore_needs_the_daemon() {
         let _r = FakeRoot::new();
-        assert_eq!(run("restore"), Err("restore requiere el daemon rog-g614d".into()));
-        assert_eq!(run("rules"), Err("rules requiere el daemon rog-g614d".into()));
+        assert_eq!(run("restore"), Err("restore requiere el daemon rogd".into()));
+        assert_eq!(run("rules"), Err("rules requiere el daemon rogd".into()));
     }
 
     #[test]

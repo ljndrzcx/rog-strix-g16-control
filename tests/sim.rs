@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const DAEMON: &str = env!("CARGO_BIN_EXE_rog-g614d");
+const DAEMON: &str = env!("CARGO_BIN_EXE_rogd");
 const CTL: &str = env!("CARGO_BIN_EXE_rogctl");
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 

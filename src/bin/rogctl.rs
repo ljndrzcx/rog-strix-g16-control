@@ -92,7 +92,7 @@ fn main() {
         std::process::exit(1);
     });
 
-    // Intentar primero hablar con el daemon `rog-g614d` por Unix socket.
+    // Intentar primero hablar con el daemon `rogd` por Unix socket.
     // Con `--socket` se usa tal cual; con solo `--sys-root` el socket por defecto cae bajo la raíz falsa, nunca el real.
     let conn = socket_opt.as_deref().map_or_else(client::connect, |p| client::connect_to(Path::new(p)));
     if let Ok(stream) = conn {
@@ -117,7 +117,7 @@ fn main() {
         Ok(out) => println!("{out}"),
         Err(err) => {
             eprintln!("Error: {err}");
-            eprintln!("(Si recibes 'Permission denied', inicia el servicio rog-g614d o ejecuta con sudo)");
+            eprintln!("(Si recibes 'Permission denied', inicia el servicio rogd o ejecuta con sudo)");
             std::process::exit(1);
         }
     }
@@ -266,6 +266,6 @@ USO:
 
 OPCIONES GLOBALES (solo para pruebas, antes o después del subcomando):
   --sys-root <dir>                           Usa <dir> como raíz de /sys, /dev, /proc y /etc (hardware simulado)
-  --socket <ruta>                            Habla con el daemon en ese socket (sin esto y con --sys-root: <dir>/run/rog-g614d.sock)"
+  --socket <ruta>                            Habla con el daemon en ese socket (sin esto y con --sys-root: <dir>/run/rogd.sock)"
     );
 }

@@ -6,7 +6,10 @@ pub use command::{Command, MuxMode, PersistSlot};
 use crate::hid::raw::discover_asus_hid;
 use crate::sysfs::{armoury, battery, fans, profile, BoardInfo};
 
-pub const DEFAULT_SOCKET: &str = "/run/rog-g614d.sock";
+pub const DEFAULT_SOCKET: &str = "/run/rogd.sock";
+/// Ruta anterior al renombrado a `rogd`: el daemon deja aquí un symlink y los clientes la prueban
+/// si no hay socket nuevo (daemon viejo aún corriendo). Retirar en la versión siguiente.
+pub const LEGACY_SOCKET: &str = "/run/rog-g614d.sock";
 
 /// Genera un resumen legible del estado real del hardware.
 pub fn format_status() -> String {
@@ -53,6 +56,7 @@ pub fn format_status() -> String {
             (_, _, Some(p)) => format!("{:?}", p),
             _ => String::new(),
         };
+        let bounds = if attr.read_only { "(solo lectura)".to_string() } else { bounds };
         s.push_str(&format!("  {:24} = {:<4} {}\n", attr.name, attr.current, bounds));
     }
     if armoury::pending_reboot() {

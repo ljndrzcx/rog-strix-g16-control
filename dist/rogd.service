@@ -1,14 +1,14 @@
 # Mismos ajustes de endurecimiento que nix/module.nix; ajusta ExecStart a la ruta de tu paquete.
 [Unit]
-Description=ASUS ROG/TUF control daemon (rog-g614d)
+Description=ASUS ROG/TUF control daemon (rogd)
 After=systemd-udevd.service
 Conflicts=asusd.service
 
 [Service]
-ExecStart=/usr/bin/rog-g614d --config /etc/rog-g614/config.toml
+ExecStart=/usr/bin/rogd --config /etc/rog-g614/config.toml
 Restart=on-failure
 RestartSec=2
-# Crea /var/lib/rog-g614 (state.json). No hay RuntimeDirectory: el socket es /run/rog-g614d.sock, no un subdirectorio.
+# Crea /var/lib/rog-g614 (state.json). No hay RuntimeDirectory: el socket es /run/rogd.sock, no un subdirectorio.
 StateDirectory=rog-g614
 
 # Endurecimiento. Faltan a propósito ProtectKernelTunables, PrivateDevices y DevicePolicy=closed:
@@ -31,3 +31,5 @@ MemoryDenyWriteExecute=yes
 
 [Install]
 WantedBy=multi-user.target
+# Nombre anterior al renombrado; retirar en la versión siguiente.
+Alias=rog-g614d.service

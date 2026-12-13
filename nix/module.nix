@@ -21,7 +21,7 @@ let
     actions = ${builtins.toJSON r.actions}
   '';
   configFile = pkgs.writeText "rog-g614-config.toml" (''
-    socket_path = "/run/rog-g614d.sock"
+    socket_path = "/run/rogd.sock"
     socket_group = ${builtins.toJSON cfg.socketGroup}
     state_path = "/var/lib/rog-g614/state.json"
     ac_profile = "${cfg.acProfile}"
@@ -39,17 +39,17 @@ let
 in
 {
   options.services.rog-g614 = {
-    enable = lib.mkEnableOption "Demonio ligero rog-g614d y CLI rogctl para ASUS ROG Strix G16 G614PR";
+    enable = lib.mkEnableOption "Demonio ligero rogd y CLI rogctl para ASUS ROG Strix G16 G614PR";
 
     package = lib.mkOption {
       type = lib.types.package;
-      description = "Paquete que provee rog-g614d, rogctl y rog-tui.";
+      description = "Paquete que provee rogd, rogctl y rog-tui.";
     };
 
     socketGroup = lib.mkOption {
       type = lib.types.str;
       default = "wheel";
-      description = "Grupo POSIX con acceso 0660 a /run/rog-g614d.sock.";
+      description = "Grupo POSIX con acceso 0660 a /run/rogd.sock.";
     };
 
     acProfile = lib.mkOption {
@@ -169,18 +169,20 @@ in
     # uinput es necesario para reemitir Right Ctrl cuando remapCopilotToRightCtrl = true
     boot.kernelModules = lib.mkIf cfg.remapCopilotToRightCtrl [ "uinput" ];
 
-    systemd.services.rog-g614d = {
+    systemd.services.rogd = {
       description = "ASUS ROG Strix G16 (G614PR) Control Daemon";
+      # Nombre anterior al renombrado: `systemctl status rog-g614d` sigue funcionando. Retirar en la versión siguiente.
+      aliases = [ "rog-g614d.service" ];
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-udevd.service" ];
       conflicts = [ "asusd.service" ];
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/rog-g614d --config ${configFile}";
+        ExecStart = "${cfg.package}/bin/rogd --config ${configFile}";
         StateDirectory = "rog-g614";
         Restart = "on-failure";
         RestartSec = 2;
 
-        # Mismos ajustes que dist/rog-g614d.service. Sin ProtectKernelTunables, PrivateDevices ni
+        # Mismos ajustes que dist/rogd.service. Sin ProtectKernelTunables, PrivateDevices ni
         # DevicePolicy=closed: el daemon escribe en /sys (asus-armoury, hwmon, power_supply) y en /dev (hidraw, uinput, input).
         # Las acciones m4Action/m5Action con `sh -c` heredan este sandbox (sin escritura fuera de ReadWritePaths ni $HOME).
         NoNewPrivileges = true;
@@ -204,7 +206,7 @@ in
       description = "Restore ROG G614PR RGB, charge limit and custom fan curves after suspend";
       # post-resume.target no existe en systemd: un oneshot "WantedBy+After" de cada
       # target de suspensión es el patrón estándar para correr justo al despertar.
-      after = sleepTargets ++ [ "rog-g614d.service" ];
+      after = sleepTargets ++ [ "rogd.service" ];
       wantedBy = sleepTargets;
       serviceConfig = {
         Type = "oneshot";

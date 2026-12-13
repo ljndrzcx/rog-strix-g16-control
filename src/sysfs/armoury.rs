@@ -13,6 +13,8 @@ pub struct ArmouryAttr {
     pub min: Option<i32>,
     pub max: Option<i32>,
     pub possible: Option<Vec<i32>>,
+    /// `current_value` sin bit de escritura (p. ej. `nv_base_tgp`, 0444): el firmware solo informa.
+    pub read_only: bool,
 }
 
 pub fn attr_dir(name: &str) -> PathBuf {
@@ -49,6 +51,10 @@ pub fn read_attr_from(root: &Path, name: &str) -> io::Result<ArmouryAttr> {
                 .collect::<Vec<_>>()
         })
         .filter(|v| !v.is_empty());
+    let read_only = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(dir.join("current_value")).is_ok_and(|m| m.permissions().mode() & 0o222 == 0)
+    };
 
     Ok(ArmouryAttr {
         name: name.to_string(),
@@ -56,11 +62,15 @@ pub fn read_attr_from(root: &Path, name: &str) -> io::Result<ArmouryAttr> {
         min,
         max,
         possible,
+        read_only,
     })
 }
 
 /// Valida contra los límites reales del kernel antes de escribir al EC.
 pub fn validate_attr_value(attr: &ArmouryAttr, value: i32) -> Result<(), String> {
+    if attr.read_only {
+        return Err(format!("{}: es de solo lectura", attr.name));
+    }
     if let Some(ref allowed) = attr.possible {
         if !allowed.contains(&value) {
             return Err(format!(
@@ -144,6 +154,7 @@ mod tests {
             min: Some(30),
             max: Some(120),
             possible: None,
+            read_only: false,
         };
         assert!(validate_attr_value(&pl1, 80).is_ok());
         assert!(validate_attr_value(&pl1, 25).is_err());
@@ -155,9 +166,13 @@ mod tests {
             min: None,
             max: None,
             possible: Some(vec![0, 1]),
+            read_only: false,
         };
         assert!(validate_attr_value(&mux, 1).is_ok());
         assert!(validate_attr_value(&mux, 2).is_err());
+
+        let base = ArmouryAttr { name: "nv_base_tgp".into(), read_only: true, ..mux };
+        assert_eq!(validate_attr_value(&base, 0), Err("nv_base_tgp: es de solo lectura".into()));
     }
 }
 
@@ -190,8 +205,22 @@ mod fs_tests {
     }
 
     #[test]
+    fn current_value_without_write_bit_is_read_only_and_never_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = FakeRoot::new();
+        attr(&r, "nv_base_tgp", &[("current_value", "0\n")]);
+        let cv = r.path(&format!("{ARMOURY_ROOT}/nv_base_tgp/current_value"));
+        std::fs::set_permissions(&cv, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(read_attr("nv_base_tgp").unwrap().read_only);
+        let e = write_attr("nv_base_tgp", 5).unwrap_err();
+        assert!(e.to_string().contains("solo lectura"), "{e}");
+        attr(&r, "nv_tgp", &[("current_value", "100\n")]);
+        assert!(!read_attr("nv_tgp").unwrap().read_only);
+    }
+
+    #[test]
     fn validate_messages_name_the_limit() {
-        let a = ArmouryAttr { name: "x".into(), current: 0, min: Some(10), max: Some(20), possible: Some(vec![10, 15, 20, 25]) };
+        let a = ArmouryAttr { name: "x".into(), current: 0, min: Some(10), max: Some(20), possible: Some(vec![10, 15, 20, 25]), read_only: false };
         assert!(validate_attr_value(&a, 10).is_ok());
         assert!(validate_attr_value(&a, 20).is_ok());
         assert!(validate_attr_value(&a, 12).unwrap_err().contains("no permitido"));

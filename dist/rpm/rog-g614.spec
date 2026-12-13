@@ -15,7 +15,7 @@ BuildRequires:  systemd-rpm-macros
 Conflicts:      asusctl
 
 %description
-Lightweight Rust daemon (rog-g614d), CLI (rogctl) and TUI (rog-tui) to control
+Lightweight Rust daemon (rogd), CLI (rogctl) and TUI (rog-tui) to control
 ASUS ROG/TUF laptops on Linux by detecting hardware capabilities from sysfs,
 hidraw and evdev without depending on asusd/asusctl.
 
@@ -29,28 +29,28 @@ cargo build --locked --release
 cargo test --locked
 
 %install
-install -Dpm 0755 target/release/rog-g614d %{buildroot}%{_bindir}/rog-g614d
+install -Dpm 0755 target/release/rogd %{buildroot}%{_bindir}/rogd
 install -Dpm 0755 target/release/rogctl %{buildroot}%{_bindir}/rogctl
 install -Dpm 0755 target/release/rog-tui %{buildroot}%{_bindir}/rog-tui
-install -Dpm 0644 dist/rog-g614d.service %{buildroot}%{_unitdir}/rog-g614d.service
+install -Dpm 0644 dist/rogd.service %{buildroot}%{_unitdir}/rogd.service
 install -Dpm 0644 config.example.toml %{buildroot}%{_sysconfdir}/rog-g614/config.toml
 
 %post
-%systemd_post rog-g614d.service
+%systemd_post rogd.service
 
 %preun
-%systemd_preun rog-g614d.service
+%systemd_preun rogd.service
 
 %postun
-%systemd_postun_with_restart rog-g614d.service
+%systemd_postun_with_restart rogd.service
 
 %files
 %license LICENSE
 %doc README.md
-%{_bindir}/rog-g614d
+%{_bindir}/rogd
 %{_bindir}/rogctl
 %{_bindir}/rog-tui
-%{_unitdir}/rog-g614d.service
+%{_unitdir}/rogd.service
 %dir %{_sysconfdir}/rog-g614
 %config(noreplace) %{_sysconfdir}/rog-g614/config.toml
 

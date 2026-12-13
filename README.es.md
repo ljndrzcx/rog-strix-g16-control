@@ -8,7 +8,7 @@ Daemon, CLI y TUI ligeros en Rust para controlar portátiles ASUS ROG/TUF en Lin
 
 ## Componentes
 
-- **`rog-g614d`**: daemon que corre como root y escucha en `/run/rog-g614d.sock` (permisos `0660`, grupo `wheel` por defecto). Cambia de perfil al conectar o desconectar el cargador, mantiene el límite de carga, aplica curvas de ventilador y límites de potencia (`PPT`/`TGP`), controla la iluminación Aura/LampArray por `hidraw` y remapea las teclas M4, M5 y Copilot con `evdev`/`uinput`.
+- **`rogd`**: daemon que corre como root y escucha en `/run/rogd.sock` (permisos `0660`, grupo `wheel` por defecto). Cambia de perfil al conectar o desconectar el cargador, mantiene el límite de carga, aplica curvas de ventilador y límites de potencia (`PPT`/`TGP`), controla la iluminación Aura/LampArray por `hidraw` y remapea las teclas M4, M5 y Copilot con `evdev`/`uinput`.
 - **`rogctl`**: cliente de línea de comandos. Habla con el daemon por socket Unix y, si no está activo, puede ejecutarse de forma directa con `sudo`.
 - **`rog-tui`**: interfaz en terminal construida con `ratatui` (estilo Neo-Win98, claro u oscuro según Plasma 6) para telemetría en vivo, control RGB, potencia/GPU y curvas de ventilador.
 
@@ -19,7 +19,7 @@ Daemon, CLI y TUI ligeros en Rust para controlar portátiles ASUS ROG/TUF en Lin
 - **Soporte ROG/TUF por detección de capacidades**: el daemon consulta al kernel qué expone cada equipo y solo habilita eso (`rogctl caps`). Ver [ADR 0005](docs/adr/0005-soporte-rog-tuf-por-capacidades.md).
 - **Hardware probado**: el ASUS ROG Strix G16 (`G614PR`) es actualmente el **único equipo probado**. El resto de portátiles ROG/TUF figuran sin datos hasta que alguien los verifique. Los periféricos externos ASUS (ratones, teclados externos, Ally) se ignoran de forma intencional.
 - **Kernel ≥ 6.19**: necesario para límites de potencia (`PPT`/`TGP`) y MUX de GPU mediante el driver `asus-armoury` en mainline.
-- **No convive con `asusd`**: ambos usan las mismas interfaces de hardware; detén y deshabilita `asusd` antes de iniciar `rog-g614d`.
+- **No convive con `asusd`**: ambos usan las mismas interfaces de hardware; detén y deshabilita `asusd` antes de iniciar `rogd`.
 - **Módulo `uinput`**: necesario para inyectar eventos de teclas remapeadas (M4/M5/Copilot).
 
 ## Matriz de modelos
@@ -76,7 +76,7 @@ El `PKGBUILD` está en [`dist/arch/PKGBUILD`](dist/arch/PKGBUILD) (declara `conf
 ```bash
 cd dist/arch
 makepkg -si
-sudo systemctl enable --now rog-g614d.service
+sudo systemctl enable --now rogd.service
 ```
 
 ### Debian / Ubuntu (`.deb`)
@@ -89,7 +89,7 @@ cargo install cargo-deb
 cargo deb --locked
 sudo apt install ./target/debian/rog-g614_*.deb
 # Debian/Ubuntu no tienen grupo `wheel`: pon socket_group = "sudo" en /etc/rog-g614/config.toml
-sudo systemctl enable --now rog-g614d.service
+sudo systemctl enable --now rogd.service
 ```
 
 ### Fedora / RHEL / openSUSE (`.rpm`)
@@ -99,7 +99,7 @@ El archivo spec RPM está en [`dist/rpm/rog-g614.spec`](dist/rpm/rog-g614.spec) 
 ```bash
 rpmbuild -bb dist/rpm/rog-g614.spec
 sudo dnf install ~/rpmbuild/RPMS/x86_64/rog-g614-*.rpm
-sudo systemctl enable --now rog-g614d.service
+sudo systemctl enable --now rogd.service
 ```
 
 ### Compilación manual
@@ -108,7 +108,7 @@ sudo systemctl enable --now rog-g614d.service
 cargo build --release
 sudo systemctl stop asusd
 sudo modprobe uinput
-sudo ./target/release/rog-g614d --config ./config.example.toml
+sudo ./target/release/rogd --config ./config.example.toml
 ```
 
 En otra terminal (sin `sudo`, perteneciendo al grupo configurado en el socket, `wheel` por defecto):
@@ -166,7 +166,7 @@ Puedes definir bloques `[[rule]]` al final de `/etc/rog-g614/config.toml` (ver [
 
 ## Probar sin hardware ASUS
 
-Tanto `rog-g614d` como `rogctl` aceptan `--sys-root <dir>` (solo para pruebas; se rechaza `/`) para leer `/sys`, `/dev`, `/proc` y `/etc` desde un directorio de fixture sin tocar hardware real. En modo simulado, `rog-g614d` exige una `--config` propia con `socket_path` y `state_path` fuera de `/run` y `/var/lib`, y `rogctl --socket <ruta>` habla con ese socket.
+Tanto `rogd` como `rogctl` aceptan `--sys-root <dir>` (solo para pruebas; se rechaza `/`) para leer `/sys`, `/dev`, `/proc` y `/etc` desde un directorio de fixture sin tocar hardware real. En modo simulado, `rogd` exige una `--config` propia con `socket_path` y `state_path` fuera de `/run` y `/var/lib`, y `rogctl --socket <ruta>` habla con ese socket.
 
 ```bash
 cargo test --test sim                          # ejecuta la suite de simulación daemon/CLI
@@ -182,7 +182,7 @@ Si tienes otro portátil ASUS ROG o TUF, puedes aportar el volcado de tu modelo 
 
 ## Ecosistema relacionado
 
-Forma parte del entorno de trabajo en NixOS junto a [`nixos-config`](https://github.com/shwk1/nixos-config) y [`Helm`](https://github.com/shwk1/Helm), que consume directamente `rog-g614d` para exponer el control del equipo desde la terminal.
+Forma parte del entorno de trabajo en NixOS junto a [`nixos-config`](https://github.com/shwk1/nixos-config) y [`Helm`](https://github.com/shwk1/Helm), que consume directamente `rogd` para exponer el control del equipo desde la terminal.
 
 ---
 

@@ -2,7 +2,7 @@
 
 ## Modelo de amenazas
 
-- `rog-g614d` corre como root y escucha en `/run/rog-g614d.sock` (modo `0660`, grupo `socket_group`, por defecto `wheel`).
+- `rogd` corre como root y escucha en `/run/rogd.sock` (modo `0660`, grupo `socket_group`, por defecto `wheel`).
 - Quien está en ese grupo puede mandar al daemon bytes arbitrarios. Es la frontera de confianza: el control de acceso es tan grueso como el grupo.
 - Con acceso al socket se puede: cambiar perfil, límite de carga, atributos de `asus-armoury` (PPT, TGP, MUX), curvas de ventilador e iluminación. No hay comandos de shell, de archivos ni de red.
 - El daemon registra en el journal una línea por petición con uid, pid (de `SO_PEERCRED`) y comando.
@@ -19,7 +19,7 @@
 
 ## Acciones de shell
 
-`m4_action` y `m5_action` pueden ser un comando que se ejecuta con `sh -c` como root. Salen solo de la configuración de root; ningún comando del socket puede fijarlas ni cambiarlas. Con el servicio endurecido (`dist/rog-g614d.service`, `nix/module.nix`) corren dentro de su sandbox: sin escritura fuera de `/var/lib/rog-g614` y `/run`, `$HOME` en solo lectura, sin sockets de red.
+`m4_action` y `m5_action` pueden ser un comando que se ejecuta con `sh -c` como root. Salen solo de la configuración de root; ningún comando del socket puede fijarlas ni cambiarlas. Con el servicio endurecido (`dist/rogd.service`, `nix/module.nix`) corren dentro de su sandbox: sin escritura fuera de `/var/lib/rog-g614` y `/run`, `$HOME` en solo lectura, sin sockets de red.
 
 ## Endurecimiento de systemd
 

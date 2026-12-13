@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::caps::Capabilities;
 use crate::hid::aura::{AuraMode, AuraSpeed, AuraZone, Rgb};
-use crate::protocol::{client, Command, DEFAULT_SOCKET};
+use crate::protocol::{client, Command, DEFAULT_SOCKET, LEGACY_SOCKET};
 use crate::sysfs::profile::PlatformProfile;
 use crate::sysfs::battery::BatteryPower;
 use crate::sysfs::{armoury, battery, fans, profile, sys_path, BoardInfo};
@@ -374,7 +374,7 @@ impl AppState {
     }
 
     pub fn refresh_telemetry(&mut self) {
-        self.daemon_online = sys_path(DEFAULT_SOCKET).exists();
+        self.daemon_online = sys_path(DEFAULT_SOCKET).exists() || sys_path(LEGACY_SOCKET).exists();
         if let Ok(p) = profile::read_profile() {
             self.active_profile = p.as_str().to_string();
         }
@@ -954,7 +954,7 @@ mod fs_tests {
             .write("/sys/class/hwmon/hwmon1/fan3_input", "3\n")
             .write("/sys/class/hwmon/hwmon1/fan3_label", "cpu_fan\n")
             .write(&format!("{ARM}/pending_reboot"), "1\n")
-            .write("/run/rog-g614d.sock", "");
+            .write("/run/rogd.sock", "");
         a.fan_rpms = [Some(9), Some(9), Some(9)];
         a.refresh_telemetry();
         assert_eq!(a.active_profile, "quiet");

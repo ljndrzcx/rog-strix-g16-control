@@ -1,6 +1,6 @@
-# Configuración de ejemplo para rog-g614d (/etc/rog-g614/config.toml)
+# Configuración de ejemplo para rogd (/etc/rog-g614/config.toml)
 
-socket_path = "/run/rog-g614d.sock"
+socket_path = "/run/rogd.sock"
 
 # Perfil automático al conectar/desconectar el cargador (ADP0)
 ac_profile = "performance"

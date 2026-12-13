@@ -113,7 +113,7 @@ _Evitar_: macro keys, hotkeys, teclas Armoury
 ## Servicio
 
 **Daemon**:
-`rog-g614d`, el único proceso con privilegios que toca el hardware. La CLI y la TUI le hacen peticiones.
+`rogd`, el único proceso con privilegios que toca el hardware. La CLI y la TUI le hacen peticiones.
 _Evitar_: servidor, backend, asusd
 
 **Modo directo**:

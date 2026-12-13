@@ -3,6 +3,6 @@ set -e
 
 # Parar antes de borrar los binarios (en postrm ya no existen).
 if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl stop rog-g614d.service || true
-    systemctl disable rog-g614d.service || true
+    systemctl stop rogd.service || true
+    systemctl disable rogd.service || true
 fi

@@ -48,13 +48,13 @@ jobs:
 
       - name: Generate checksums
         run: |
-          (cd target/release && sha256sum rog-g614d rogctl rog-tui > SHA256SUMS)
+          (cd target/release && sha256sum rogd rogctl rog-tui > SHA256SUMS)
 
       - name: Attach binaries to GitHub Release
         uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
         with:
           files: |
-            target/release/rog-g614d
+            target/release/rogd
             target/release/rogctl
             target/release/rog-tui
             target/release/SHA256SUMS

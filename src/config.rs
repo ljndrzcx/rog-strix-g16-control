@@ -60,7 +60,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            socket_path: "/run/rog-g614d.sock".into(),
+            socket_path: "/run/rogd.sock".into(),
             socket_group: "wheel".into(),
             state_path: "/var/lib/rog-g614/state.json".into(),
             ac_profile: Some(PlatformProfile::Performance),
@@ -230,7 +230,7 @@ impl RawRule {
             if p.len() > COMM_MAX {
                 // Se corta en límite de carácter: `comm` nunca trae más de 15 bytes.
                 let cut = (0..=COMM_MAX).rev().find(|&i| p.is_char_boundary(i)).unwrap_or(0);
-                eprintln!("[rog-g614d] Aviso: regla '{name}': process '{p}' supera {COMM_MAX} caracteres; el kernel trunca comm, se compara '{}'", &p[..cut]);
+                eprintln!("[rogd] Aviso: regla '{name}': process '{p}' supera {COMM_MAX} caracteres; el kernel trunca comm, se compara '{}'", &p[..cut]);
                 process.push(p[..cut].to_string());
             } else {
                 process.push(p);
@@ -242,7 +242,7 @@ impl RawRule {
         let mut actions = Vec::new();
         for line in &self.actions {
             let cmd = Command::parse(line).map_err(|e| bad(&format!("acción '{line}': {e}")))?;
-            if matches!(cmd, Command::Restore | Command::Status | Command::Caps | Command::Rules | Command::ProfileGet | Command::MuxGet) {
+            if cmd == Command::Restore || cmd.is_query() {
                 return Err(bad(&format!("acción '{line}' no permitida (restore y los comandos de solo lectura no cambian nada)")));
             }
             // El MUX pide reinicio y no se revierte al desactivarse: no puede cambiar solo por un proceso o la temperatura.
@@ -373,7 +373,7 @@ mod load_tests {
     fn missing_file_gives_defaults() {
         let c = Config::load("/nonexistent/rog.toml").unwrap();
         let d = Config::default();
-        assert_eq!(c.socket_path, "/run/rog-g614d.sock");
+        assert_eq!(c.socket_path, "/run/rogd.sock");
         assert_eq!(c.socket_group, "wheel");
         assert_eq!(c.state_path, "/var/lib/rog-g614/state.json");
         assert_eq!((c.ac_profile, c.bat_profile), (Some(PlatformProfile::Performance), Some(PlatformProfile::Quiet)));

@@ -456,6 +456,11 @@ impl AppState {
     }
 
     pub fn run_cmd(&mut self, cmd: &Command) {
+        // A direct lighting send (Enter, `l`, `m`, preset) supersedes any live color still queued:
+        // otherwise the stale one would be flushed afterwards and paint over it.
+        if cmd.persist_slot() == Some(crate::protocol::PersistSlot::Aura) {
+            self.pending_rgb_cmd = None;
+        }
         match (self.cmd_runner)(cmd) {
             Ok(msg) => {
                 self.status_msg = match msg.lines().next() {
@@ -835,6 +840,12 @@ mod tests {
         app.flush_live_rgb_if_due();
         assert!(app.pending_rgb_cmd.is_none());
         assert_eq!(app.status_msg, "✓ RAN:aura color 112233 static med all");
+        // A direct lighting send drops a queued live color; a non-lighting command keeps it.
+        app.pending_rgb_cmd = Some(Command::parse("aura color 445566").unwrap());
+        app.run_cmd(&Command::parse("profile set quiet").unwrap());
+        assert!(app.pending_rgb_cmd.is_some());
+        app.run_cmd(&Command::parse("aura lamparray ff0000").unwrap());
+        assert!(app.pending_rgb_cmd.is_none());
 
         // save_preset + load_preset (empty, aura, leds8, lamparray)
         app.presets = [None, None, None];

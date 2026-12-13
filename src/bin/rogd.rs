@@ -64,6 +64,16 @@ struct PersistedState {
     /// `default`: los state.json anteriores no tienen este campo.
     #[serde(default)]
     charge_limit: Option<u8>,
+    /// `fan auto` pedido: mientras siga así no se reactivan las curvas propias (`pwmN_enable=1`).
+    #[serde(default)]
+    fans_auto: bool,
+}
+
+/// Reactiva las curvas propias tras un cambio de perfil o cargador, salvo que la usuaria eligiera `fan auto`.
+fn reenable_curves(persisted: &Mutex<PersistedState>) {
+    if !persisted.lock().map(|g| g.fans_auto).unwrap_or(false) {
+        let _ = fans::enable_custom_curves();
+    }
 }
 
 impl PersistedState {
@@ -147,7 +157,7 @@ fn main() {
     let active_rule = Arc::new(AtomicUsize::new(NO_RULE));
 
     // 1. Aplicar ajustes iniciales + restaurar último estado RGB/brillo guardado.
-    apply_power_profile(&cfg, battery::is_ac_online(), &last_profile);
+    apply_power_profile(&cfg, battery::is_ac_online(), &last_profile, &persisted);
     restore_hardware_state(&cfg, &persisted, &kbd_brightness);
 
     // 2. Hilo de sondeo: cargador (AC/batería) y luego reglas automáticas.
@@ -289,7 +299,7 @@ fn restore_hardware_state(
             eprintln!("[rogd] Aviso: no se pudo aplicar charge_limit={limit}: {e}");
         }
     }
-    let _ = fans::enable_custom_curves();
+    let _ = if state.fans_auto { fans::reset_fans_auto() } else { fans::enable_custom_curves() };
 
     if let Some(cmd) = state.last_brightness_cmd.as_deref().and_then(saved_command) {
         if cmd.execute().is_ok() {
@@ -352,6 +362,7 @@ fn apply_power_profile(
     cfg: &Config,
     ac_online: Option<bool>,
     last_profile: &Mutex<Option<profile::PlatformProfile>>,
+    persisted: &Mutex<PersistedState>,
 ) {
     let target = match ac_online {
         Some(true) => cfg.ac_profile,
@@ -362,7 +373,7 @@ fn apply_power_profile(
         if let Err(e) = profile::set_profile(p) {
             eprintln!("[rogd] Aviso: no se pudo aplicar perfil {}: {e}", p.as_str());
         } else {
-            let _ = fans::enable_custom_curves();
+            reenable_curves(persisted);
             if let Ok(mut guard) = last_profile.lock() {
                 *guard = Some(p);
             }
@@ -452,7 +463,7 @@ impl RuleEngine {
         kbd_brightness: &AtomicU8,
     ) {
         if ac_changed {
-            apply_power_profile(cfg, ac, last_profile);
+            apply_power_profile(cfg, ac, last_profile, persisted);
         }
         let win = self.winner(&cfg.rules, ac);
         let prev = std::mem::replace(&mut self.active, win);
@@ -476,7 +487,7 @@ impl RuleEngine {
             None if prev.is_some() => {
                 // Si el cargador cambió en este mismo ciclo, el perfil AC/batería ya se aplicó arriba.
                 if !ac_changed {
-                    apply_power_profile(cfg, ac, last_profile);
+                    apply_power_profile(cfg, ac, last_profile, persisted);
                 }
                 restore_hardware_state(cfg, persisted, kbd_brightness);
             }
@@ -562,7 +573,7 @@ fn run_action(
             thread::sleep(Duration::from_millis(80));
             let current = profile::read_profile().ok();
             if before.is_some() && current != before {
-                let _ = fans::enable_custom_curves();
+                reenable_curves(persisted);
                 if let Ok(mut guard) = last_profile.lock() {
                     *guard = current;
                 }
@@ -573,7 +584,7 @@ fn run_action(
             }
             match profile::cycle_profile() {
                 Ok(p) => {
-                    let _ = fans::enable_custom_curves();
+                    reenable_curves(persisted);
                     if let Ok(mut guard) = last_profile.lock() {
                         *guard = Some(p);
                     }
@@ -711,6 +722,7 @@ fn handle_client(
                                 st.charge_limit = Some(v);
                             }
                         }
+                        PersistSlot::Fans => st.fans_auto = cmd == Command::FanAuto,
                     }
                     st.save(Path::new(&cfg.state_path));
                 }
@@ -982,18 +994,35 @@ mod fs_tests {
         r.curves().w(PROFILE, "balanced\n");
         let c = Config { ac_profile: Some(profile::PlatformProfile::Performance), bat_profile: Some(profile::PlatformProfile::Quiet), ..cfg(&r) };
         let last = Mutex::new(None);
-        apply_power_profile(&c, None, &last);
+        apply_power_profile(&c, None, &last, &st());
         assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("balanced\n".into(), None));
-        apply_power_profile(&c, Some(true), &last);
+        apply_power_profile(&c, Some(true), &last, &st());
         assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("performance\n".into(), Some(profile::PlatformProfile::Performance)));
         assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "1\n");
-        apply_power_profile(&c, Some(false), &last);
+        apply_power_profile(&c, Some(false), &last, &st());
         assert_eq!((r.r(PROFILE), *last.lock().unwrap()), ("quiet\n".into(), Some(profile::PlatformProfile::Quiet)));
         let none = Config { bat_profile: None, ..c.clone() };
-        apply_power_profile(&none, Some(false), &last);
+        apply_power_profile(&none, Some(false), &last, &st());
         assert_eq!(r.r(PROFILE), "quiet\n");
+        // Con `fan auto` elegido, ni un cambio de cargador ni un restore reactivan las curvas propias.
+        let br = AtomicU8::new(0);
+        let fans_auto = st();
+        assert!(talk("fan auto\n", &c, &last, &fans_auto, &br).starts_with("OK\n"));
+        assert!(fans_auto.lock().unwrap().fans_auto);
+        assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "2\n");
+        apply_power_profile(&c, Some(true), &last, &fans_auto);
+        assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "2\n");
+        r.w(&format!("{CURVE}/pwm1_enable"), "1\n");
+        restore_hardware_state(&c, &fans_auto, &br);
+        assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "2\n");
+        // Una curva nueva vuelve al control propio.
+        assert!(talk("fan set cpu 30:0,40:10,50:20,60:30,70:50,80:70,90:90,95:100\n", &c, &last, &fans_auto, &br).starts_with("OK\n"), "fan set");
+        assert!(!fans_auto.lock().unwrap().fans_auto);
+        apply_power_profile(&c, Some(false), &last, &fans_auto);
+        assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "1\n");
+
         fs::remove_dir_all(r.p("/sys/firmware")).unwrap();
-        apply_power_profile(&c, Some(true), &last);
+        apply_power_profile(&c, Some(true), &last, &st());
         assert_eq!(*last.lock().unwrap(), Some(profile::PlatformProfile::Quiet));
     }
 

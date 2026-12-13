@@ -34,6 +34,8 @@ pub enum PersistSlot {
     Aura,
     /// `battery limit N`: overrides the config's `charge_limit` on every restore.
     ChargeLimit,
+    /// `fan auto` / `fan set`: whether the daemon may re-enable the custom curves.
+    Fans,
 }
 
 /// Comando del protocolo del daemon. El texto se parsea una sola vez aquí; `Display` da la forma canónica
@@ -212,6 +214,7 @@ impl Command {
                 Some(PersistSlot::Aura)
             }
             Self::BatteryLimit(_) => Some(PersistSlot::ChargeLimit),
+            Self::FanAuto | Self::FanSet(_) => Some(PersistSlot::Fans),
             _ => None,
         }
     }
@@ -487,10 +490,11 @@ mod tests {
         let slot = |line: &str| Command::parse(line).unwrap().persist_slot();
         assert_eq!(slot("aura brightness 2"), Some(PersistSlot::Brightness));
         assert_eq!(slot("battery limit 60"), Some(PersistSlot::ChargeLimit));
+        assert_eq!(slot("fan auto"), Some(PersistSlot::Fans));
         for line in ["aura color ff0000", "aura lamparray ff0000", "aura leds 0:ff0000", "aura autonomous on", "aura autonomous off"] {
             assert_eq!(slot(line), Some(PersistSlot::Aura), "{line}");
         }
-        for line in ["profile set quiet", "fan auto", "status", "restore"] {
+        for line in ["profile set quiet", "status", "restore"] {
             assert_eq!(slot(line), None, "{line}");
         }
     }

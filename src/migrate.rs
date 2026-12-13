@@ -206,7 +206,13 @@ fn nix_hint(f: &Found) -> String {
 pub fn run(cfg_path: &str, write: bool) -> Result<String, String> {
     let found = read_asusd();
     let path = sys_path(cfg_path);
-    let current = fs::read_to_string(&path).ok();
+    // Only "no file" means starting from the example; any other read error (invalid UTF-8,
+    // permissions) aborts, or --write would replace the user's config with no backup.
+    let current = match fs::read_to_string(&path) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("could not read {cfg_path}: {e}; not touching it (fix or move the file first)")),
+    };
     let proposed = propose(current.as_deref().unwrap_or(EXAMPLE), &found);
     Config::parse(&proposed).map_err(|e| format!("the proposed config is not valid: {e}"))?;
 
@@ -245,14 +251,30 @@ pub fn run(cfg_path: &str, write: bool) -> Result<String, String> {
     if in_nix_store(&path) {
         return Err(format!("{rep}{}", nix_hint(&found)));
     }
+    let mut bak_note = String::new();
     if current.is_some() {
-        let mut bak = path.clone().into_os_string();
-        bak.push(".bak");
-        fs::copy(&path, &bak).map_err(|e| format!("could not create backup {}: {e} (not root? use sudo)", Path::new(&bak).display()))?;
+        let bak = free_backup_path(&path);
+        fs::copy(&path, &bak).map_err(|e| format!("could not create backup {}: {e} (not root? use sudo)", bak.display()))?;
+        let name = bak.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        bak_note = format!(" (backup in {name})");
     }
     fs::write(&path, &proposed).map_err(|e| format!("could not write {cfg_path}: {e} (not root? use sudo)"))?;
-    rep.push_str(&format!("Wrote {cfg_path}{}\n", if current.is_some() { " (backup in .bak)" } else { "" }));
+    rep.push_str(&format!("Wrote {cfg_path}{bak_note}\n"));
     Ok(rep)
+}
+
+/// `<path>.bak`, or `<path>.bak.N` with the first free N: an earlier backup is never overwritten.
+fn free_backup_path(path: &Path) -> PathBuf {
+    let with = |suffix: String| {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        PathBuf::from(p)
+    };
+    let first = with(".bak".into());
+    if fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    (1..).map(|n| with(format!(".bak.{n}"))).find(|p| fs::symlink_metadata(p).is_err()).expect("some free name")
 }
 
 #[cfg(test)]
@@ -322,6 +344,29 @@ mod tests {
         assert_eq!(r.read("/etc/rogd/config.toml.bak"), "charge_limit = 80\n");
         let c = Config::parse(&r.read(DEFAULT_CONFIG)).unwrap();
         assert_eq!(c.charge_limit, Some(75));
+    }
+
+    #[test]
+    fn non_utf8_config_aborts_instead_of_replacing_it() {
+        let r = FakeRoot::new();
+        r.write("/etc/asusd/asusd.ron", ASUSD);
+        fs::create_dir_all(r.path("/etc/rogd")).unwrap();
+        fs::write(r.path(DEFAULT_CONFIG), b"charge_limit = 60 # l\xedmite\n").unwrap();
+        let e = run(DEFAULT_CONFIG, true).unwrap_err();
+        assert!(e.contains("could not read"), "{e}");
+        assert_eq!(fs::read(r.path(DEFAULT_CONFIG)).unwrap(), b"charge_limit = 60 # l\xedmite\n");
+        assert!(!r.path("/etc/rogd/config.toml.bak").exists());
+    }
+
+    #[test]
+    fn second_write_keeps_the_first_backup() {
+        let r = FakeRoot::new();
+        r.write("/etc/asusd/asusd.ron", ASUSD).write(DEFAULT_CONFIG, "charge_limit = 80\n");
+        run(DEFAULT_CONFIG, true).unwrap();
+        let rep = run(DEFAULT_CONFIG, true).unwrap();
+        assert_eq!(r.read("/etc/rogd/config.toml.bak"), "charge_limit = 80\n");
+        assert!(r.path("/etc/rogd/config.toml.bak.1").exists());
+        assert!(rep.contains("config.toml.bak.1"), "{rep}");
     }
 
     #[test]

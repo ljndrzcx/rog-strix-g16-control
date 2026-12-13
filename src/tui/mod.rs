@@ -50,12 +50,15 @@ pub fn run_tui() -> io::Result<()> {
             break Err(e);
         }
 
-        if event::poll(Duration::from_millis(50))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press {
-                    handle_key(&mut app, key);
-                }
-            }
+        // Sin `?`: un error de lectura (pty cerrado) debe pasar por el reseteo de la terminal de abajo.
+        match event::poll(Duration::from_millis(50)) {
+            Ok(true) => match event::read() {
+                Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => handle_key(&mut app, key),
+                Ok(_) => {}
+                Err(e) => break Err(e),
+            },
+            Ok(false) => {}
+            Err(e) => break Err(e),
         }
 
         app.flush_live_rgb_if_due();

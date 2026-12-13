@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 
@@ -7,11 +8,25 @@ use rog_g614::hid::raw::discover_asus_hid;
 use rog_g614::input::evdev::{discover_asus_inputs, read_event, EV_KEY};
 use rog_g614::config::Config;
 use rog_g614::protocol::{client, format_status, Command, DEFAULT_SOCKET};
-use rog_g614::sysfs::sys_path;
+use rog_g614::sysfs::{set_process_root, sys_path, take_opt};
 use rog_g614::{doctor, migrate};
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Globales de prueba: `--sys-root` redirige /sys, /dev, /proc y /etc; `--socket` evita el socket de producción.
+    let (sys_root, socket_opt) = match (take_opt(&mut args, "--sys-root"), take_opt(&mut args, "--socket")) {
+        (Ok(r), Ok(s)) => (r, s),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("Error: {e}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(r) = &sys_root {
+        if let Err(e) = set_process_root(r) {
+            eprintln!("Error: {e}");
+            std::process::exit(2);
+        }
+    }
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
         print_help();
         return;
@@ -36,7 +51,9 @@ fn main() {
         }
         "doctor" => {
             let cfg = config_arg(&args[1..]);
-            let socket = Config::load(sys_path(&cfg)).map_or_else(|_| DEFAULT_SOCKET.to_string(), |c| c.socket_path);
+            let socket = socket_opt.clone().unwrap_or_else(|| {
+                Config::load(sys_path(&cfg)).map_or_else(|_| DEFAULT_SOCKET.to_string(), |c| c.socket_path)
+            });
             let (text, code) = doctor::report(&doctor::run(&socket));
             print!("{text}");
             std::process::exit(code);
@@ -53,7 +70,14 @@ fn main() {
             return;
         }
         "probe" => {
-            run_probe();
+            match take_opt(&mut args, "--dump") {
+                Ok(Some(dir)) => run_dump(&dir),
+                Ok(None) => run_probe(),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(2);
+                }
+            }
             return;
         }
         "keys-debug" => {
@@ -69,7 +93,9 @@ fn main() {
     });
 
     // Intentar primero hablar con el daemon `rog-g614d` por Unix socket.
-    if let Ok(stream) = client::connect() {
+    // Con `--socket` se usa tal cual; con solo `--sys-root` el socket por defecto cae bajo la raíz falsa, nunca el real.
+    let conn = socket_opt.as_deref().map_or_else(client::connect, |p| client::connect_to(Path::new(p)));
+    if let Ok(stream) = conn {
         // Ya conectado, un fallo de transporte no se reintenta en directo: el daemon pudo haberlo aplicado
         // (p. ej. `profile next` ciclaría dos veces).
         match client::request(stream, &cmd) {
@@ -100,6 +126,16 @@ fn main() {
 /// Valor de `--config <ruta>` o la ruta por defecto del daemon.
 fn config_arg(args: &[String]) -> String {
     args.windows(2).find(|w| w[0] == "--config").map_or_else(|| migrate::DEFAULT_CONFIG.to_string(), |w| w[1].clone())
+}
+
+fn run_dump(dir: &str) {
+    match rog_g614::probe::dump(Path::new(dir)) {
+        Ok(r) => println!("Volcado en {dir}: {} archivos copiados, {} omitidos (ilegibles, grandes o no texto).", r.copied, r.skipped),
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn run_probe() {
@@ -209,6 +245,7 @@ USO:
   rogctl migrate-asusctl [--write] [--config <ruta>]
                                              Propone tu config desde /etc/asusd/*.ron y muestra el diff (--write guarda con .bak)
   rogctl probe                               Inspecciona interfaces HID (Aura + LampArray) y nodos evdev
+  rogctl probe --dump <dir>                  Copia a <dir> un volcado sin seriales, usable como --sys-root (dir nuevo o vacío)
   rogctl keys-debug                          Captura en vivo keycodes de M4, M5, ROG y Copilot (requiere sudo)
 
   rogctl profile [get|next|set <quiet|balanced|performance>]
@@ -225,6 +262,10 @@ USO:
   rogctl aura autonomous <on|off>            Cambia LampArray AutonomousMode (on=Aura 0x5d, off=host)
 
   rogctl restore                             Reaplica límite de carga, curvas y RGB guardados (requiere el daemon)
-  rogctl rules                               Regla automática activa y lista de reglas (requiere el daemon)"
+  rogctl rules                               Regla automática activa y lista de reglas (requiere el daemon)
+
+OPCIONES GLOBALES (solo para pruebas, antes o después del subcomando):
+  --sys-root <dir>                           Usa <dir> como raíz de /sys, /dev, /proc y /etc (hardware simulado)
+  --socket <ruta>                            Habla con el daemon en ese socket (sin esto y con --sys-root: <dir>/run/rog-g614d.sock)"
     );
 }

@@ -7,20 +7,61 @@ use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 thread_local! {
-    static SYS_ROOT: RefCell<PathBuf> = RefCell::new(PathBuf::from("/"));
+    // Raíz propia del hilo (tests con `FakeRoot`); si es `None` manda la raíz del proceso.
+    static SYS_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-/// Resuelve una ruta absoluta del sistema (`/sys`, `/dev`, `/etc`) bajo la raíz del hilo.
-/// En producción la raíz es `/`; los tests la apuntan a un árbol falso en un tmpdir.
+// Raíz de proceso (`--sys-root`): la ven también los hilos que lanza el daemon.
+static PROCESS_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Resuelve una ruta absoluta del sistema (`/sys`, `/dev`, `/etc`) bajo la raíz del hilo, la del proceso o `/`.
+/// En producción la raíz es `/`; los tests y `--sys-root` la apuntan a un árbol falso.
 pub fn sys_path(abs: &str) -> PathBuf {
-    SYS_ROOT.with(|r| r.borrow().join(abs.trim_start_matches('/')))
+    let rel = abs.trim_start_matches('/');
+    SYS_ROOT.with(|r| match &*r.borrow() {
+        Some(root) => root.join(rel),
+        None => PROCESS_ROOT.get().map_or_else(|| Path::new("/").join(rel), |p| p.join(rel)),
+    })
 }
 
 /// Cambia la raíz del hilo actual (solo para tests).
 pub fn set_sys_root(root: impl Into<PathBuf>) {
-    SYS_ROOT.with(|r| *r.borrow_mut() = root.into());
+    SYS_ROOT.with(|r| *r.borrow_mut() = Some(root.into()));
+}
+
+/// Quita la raíz propia del hilo (vuelve a la del proceso).
+pub fn clear_sys_root() {
+    SYS_ROOT.with(|r| *r.borrow_mut() = None);
+}
+
+/// Fija la raíz de todo el proceso (`--sys-root`, solo pruebas). Una sola vez, antes de crear hilos.
+/// Se rechaza `/` para que el modo simulado nunca pueda apuntar al hardware real.
+pub fn set_process_root(dir: &str) -> Result<(), String> {
+    let root = fs::canonicalize(dir).map_err(|e| format!("--sys-root {dir}: {e}"))?;
+    if !root.is_dir() || root == Path::new("/") {
+        return Err(format!("--sys-root {dir}: debe ser un directorio distinto de /"));
+    }
+    PROCESS_ROOT.set(root).map_err(|_| "--sys-root ya estaba fijada".to_string())
+}
+
+/// Extrae `--nombre valor` / `--nombre=valor` de `args` (en cualquier posición) y lo quita.
+pub fn take_opt(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let eq = format!("{name}=");
+    let Some(i) = args.iter().position(|a| a == name || a.starts_with(&eq)) else {
+        return Ok(None);
+    };
+    let arg = args.remove(i);
+    if let Some(v) = arg.strip_prefix(&eq) {
+        return Ok(Some(v.to_string()));
+    }
+    if i < args.len() {
+        Ok(Some(args.remove(i)))
+    } else {
+        Err(format!("{name} requiere un valor"))
+    }
 }
 
 /// Lee un archivo de sysfs y recorta espacios/saltos de línea.
@@ -114,7 +155,7 @@ pub(crate) mod fake {
 
     impl Drop for FakeRoot {
         fn drop(&mut self) {
-            super::set_sys_root("/");
+            super::clear_sys_root();
             let _ = fs::remove_dir_all(&self.0);
         }
     }
@@ -131,6 +172,24 @@ mod tests {
         assert_eq!(sys_path("/sys/x"), r.0.join("sys/x"));
         drop(r);
         assert_eq!(sys_path("/sys/x"), PathBuf::from("/sys/x"));
+    }
+
+    #[test]
+    fn take_opt_handles_both_forms_and_missing_value() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut a = v(&["status", "--sys-root", "/x", "--socket=/s"]);
+        assert_eq!(take_opt(&mut a, "--sys-root").unwrap().as_deref(), Some("/x"));
+        assert_eq!(take_opt(&mut a, "--socket").unwrap().as_deref(), Some("/s"));
+        assert_eq!(a, ["status"]);
+        assert_eq!(take_opt(&mut a, "--socket").unwrap(), None);
+        let mut b = v(&["--sys-root"]);
+        assert!(take_opt(&mut b, "--sys-root").is_err());
+    }
+
+    #[test]
+    fn process_root_rejects_slash_and_missing_dirs() {
+        assert!(set_process_root("/").is_err());
+        assert!(set_process_root("/no/existe/rog").is_err());
     }
 
     #[test]

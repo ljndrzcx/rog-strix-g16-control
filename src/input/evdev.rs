@@ -133,7 +133,7 @@ pub struct VirtualKeyboard {
 
 impl VirtualKeyboard {
     pub fn create(device_name: &str) -> io::Result<Self> {
-        let file = OpenOptions::new().write(true).open("/dev/uinput")?;
+        let file = OpenOptions::new().write(true).open(sys_path("/dev/uinput"))?;
         let fd = file.as_raw_fd();
 
         unsafe {
@@ -236,6 +236,13 @@ mod tests {
         let kbd: Vec<bool> = d.iter().map(|x| x.is_keyboard).collect();
         assert_eq!(kbd, [false, false, false, false, true]);
         assert_eq!((d[4].vendor.as_str(), d[4].product.as_str(), d[4].name.as_str()), ("0b05", "19b6", "Asus Keyboard"));
+    }
+
+    #[test]
+    fn uinput_goes_through_sys_path_never_the_real_device() {
+        let _r = FakeRoot::new();
+        let kind = VirtualKeyboard::create("t").err().map(|e| e.kind());
+        assert_eq!(kind, Some(io::ErrorKind::NotFound));
     }
 
     #[test]

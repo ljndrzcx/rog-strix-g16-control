@@ -4,6 +4,7 @@ pub mod doctor;
 pub mod hid;
 pub mod input;
 pub mod migrate;
+pub mod probe;
 pub mod procs;
 pub mod protocol;
 pub mod sysfs;

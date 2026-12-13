@@ -22,7 +22,7 @@ use rog_g614::input::evdev::{
 use rog_g614::input::mapper::CopilotMapper;
 use rog_g614::procs::scan_comms;
 use rog_g614::protocol::{Command, PersistSlot};
-use rog_g614::sysfs::{battery, fans, profile, sys_path};
+use rog_g614::sysfs::{battery, fans, profile, set_process_root, sys_path, take_opt};
 
 /// Plazo total para recibir la línea (no por lectura): un goteo de bytes no puede retener el accept secuencial.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -80,8 +80,29 @@ impl PersistedState {
     }
 }
 
+/// Quita `--sys-root <dir>` de `args` y fija la raíz del proceso.
+fn sys_root_arg(args: &mut Vec<String>) -> Result<Option<String>, String> {
+    let root = take_opt(args, "--sys-root")?;
+    if let Some(r) = &root {
+        set_process_root(r)?;
+    }
+    Ok(root)
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    // Modo simulado: todo acceso a /sys, /dev y /proc cae bajo esa raíz (debe fijarse antes de crear hilos).
+    let simulated = match sys_root_arg(&mut args) {
+        Ok(Some(root)) => {
+            eprintln!("[rog-g614d] MODO SIMULADO (--sys-root {root}): no se toca el hardware real");
+            true
+        }
+        Ok(None) => false,
+        Err(e) => {
+            eprintln!("[rog-g614d] {e}");
+            std::process::exit(2);
+        }
+    };
     let cfg_path = args
         .windows(2)
         .find(|w| w[0] == "--config")
@@ -92,6 +113,13 @@ fn main() {
         eprintln!("[rog-g614d] Error fatal en la configuración {cfg_path}: {e}");
         std::process::exit(1);
     }));
+    // El socket y el estado no pasan por --sys-root: con los de producción, la simulación borraría el socket real.
+    if simulated {
+        if let Some(msg) = production_paths_in_sim(&cfg) {
+            eprintln!("[rog-g614d] {msg}");
+            std::process::exit(2);
+        }
+    }
     let (fatal, warn) = rival_check(&scan_comms());
     if let Some(msg) = warn {
         eprintln!("[rog-g614d] Aviso: {msg}");
@@ -329,6 +357,14 @@ fn apply_power_profile(
             eprintln!("[rog-g614d] Perfil automático aplicado: {}", p.as_str());
         }
     }
+}
+
+/// En modo simulado, error si la config usa el socket o el estado de producción.
+fn production_paths_in_sim(cfg: &Config) -> Option<String> {
+    let d = Config::default();
+    (cfg.socket_path == d.socket_path || cfg.state_path == d.state_path).then(|| {
+        format!("--sys-root necesita una --config con socket_path y state_path propios (no {} ni {})", d.socket_path, d.state_path)
+    })
 }
 
 /// Daemons rivales entre los `comm` vivos: (error fatal si corre `asusd`, aviso si corre `supergfxd`).
@@ -687,6 +723,14 @@ mod tests {
                 f.next() == Some("Z") && f.next() == Some(me.as_str())
             })
             .count()
+    }
+
+    #[test]
+    fn sim_mode_refuses_production_socket_and_state() {
+        assert!(production_paths_in_sim(&Config::default()).is_some());
+        let c = Config { socket_path: "/tmp/x.sock".into(), state_path: "/tmp/s.json".into(), ..Config::default() };
+        assert!(production_paths_in_sim(&c).is_none());
+        assert!(production_paths_in_sim(&Config { socket_path: "/tmp/x.sock".into(), ..Config::default() }).is_some());
     }
 
     #[test]

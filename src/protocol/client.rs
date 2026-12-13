@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 use super::{Command, DEFAULT_SOCKET};
@@ -10,7 +11,12 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Conecta con el daemon. Un error aquí significa "no hay daemon": el comando no llegó a enviarse.
 pub fn connect() -> io::Result<UnixStream> {
-    let stream = UnixStream::connect(sys_path(DEFAULT_SOCKET))?;
+    connect_to(&sys_path(DEFAULT_SOCKET))
+}
+
+/// Como `connect`, pero a un socket concreto (`rogctl --socket`, solo pruebas); la ruta se usa tal cual.
+pub fn connect_to(path: &Path) -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     Ok(stream)

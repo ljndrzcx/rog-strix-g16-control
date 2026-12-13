@@ -43,6 +43,8 @@ pub enum Command {
     Caps,
     /// Solo lo atiende el daemon: reaplica el estado guardado.
     Restore,
+    /// Solo lo atiende el daemon: regla automática activa y lista de reglas.
+    Rules,
     ProfileGet,
     ProfileNext,
     ProfileSet(PlatformProfile),
@@ -79,6 +81,7 @@ impl Command {
             "status" => Self::Status,
             "caps" => Self::Caps,
             "restore" => Self::Restore,
+            "rules" => Self::Rules,
             "profile" => match t.next() {
                 None | Some("get") => Self::ProfileGet,
                 Some("next") => Self::ProfileNext,
@@ -212,6 +215,7 @@ impl Command {
             Self::Status => Ok(super::format_status()),
             Self::Caps => Ok(crate::caps::Capabilities::detect().to_text()),
             Self::Restore => Err("restore requiere el daemon rog-g614d".into()),
+            Self::Rules => Err("rules requiere el daemon rog-g614d".into()),
             Self::ProfileGet => profile::read_profile().map(|p| p.as_str().to_string()).map_err(e),
             Self::ProfileNext => {
                 let p = profile::cycle_profile().map_err(e)?;
@@ -290,6 +294,7 @@ impl fmt::Display for Command {
             Self::Status => f.write_str("status"),
             Self::Caps => f.write_str("caps"),
             Self::Restore => f.write_str("restore"),
+            Self::Rules => f.write_str("rules"),
             Self::ProfileGet => f.write_str("profile get"),
             Self::ProfileNext => f.write_str("profile next"),
             Self::ProfileSet(p) => write!(f, "profile set {}", p.as_str()),
@@ -338,6 +343,7 @@ mod tests {
             "status",
             "caps",
             "restore",
+            "rules",
             "profile get",
             "profile next",
             "profile set performance",
@@ -383,7 +389,7 @@ mod tests {
     #[test]
     fn fuzz_parse_never_panics_and_roundtrips() {
         const SEEDS: &[&str] = &[
-            "status", "caps", "restore", "profile set performance", "profile next", "battery limit 60",
+            "status", "caps", "restore", "rules", "profile set performance", "profile next", "battery limit 60",
             "power set ppt_pl1_spl -5", "mux set dedicated", "fan auto",
             "fan set mid 30:0,45:1,55:10,65:25,75:45,82:65,88:99,93:100", "aura brightness 3",
             "aura autonomous on", "aura lamparray 0a0b0c 7", "aura leds 0:ff0033,7:a855f7,65535:#FFFFFF",
@@ -470,6 +476,7 @@ mod tests {
     fn restore_needs_the_daemon() {
         let _r = FakeRoot::new();
         assert_eq!(run("restore"), Err("restore requiere el daemon rog-g614d".into()));
+        assert_eq!(run("rules"), Err("rules requiere el daemon rog-g614d".into()));
     }
 
     #[test]

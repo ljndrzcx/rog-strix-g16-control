@@ -24,3 +24,20 @@ m5_action = "cycle_brightness"
 initial_aura_color = ""
 initial_aura_mode = "static"
 initial_kbd_brightness = 2
+
+# Perfiles automáticos: bloques [[rule]] al final del archivo. Las condiciones se combinan con AND;
+# gana la última regla que coincide y sus acciones se aplican una vez, al activarse. Al dejar de
+# coincidir vuelve el perfil AC/batería y el estado guardado (límite de carga de esta config, curvas y
+# luz). `power set`, `battery limit` sin `charge_limit` y el contenido de `fan set` NO se revierten.
+# Las acciones son comandos de `rogctl` (no shell; `mux set` no se permite). Estado: `rogctl rules`.
+#
+# [[rule]]
+# name = "juego"
+# process = "steam"            # o una lista; nombre exacto de /proc/<pid>/comm (máx. 15 caracteres)
+# actions = ["profile set performance"]
+#
+# [[rule]]
+# name = "calor"
+# cpu_temp_above = 95          # °C: activa con >= 95 y desactiva por debajo de 95 - hysteresis
+# hysteresis = 5
+# actions = ["profile set quiet"]

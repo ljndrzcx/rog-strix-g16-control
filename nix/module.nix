@@ -4,7 +4,22 @@ let
   cfg = config.services.rog-g614;
   # toJSON escapa comillas y barras: un comando con `"` ya no rompe el TOML.
   formatList = xs: "[${lib.concatMapStringsSep ", " toString xs}]";
-  configFile = pkgs.writeText "rog-g614-config.toml" ''
+  # toJSON da cadenas y listas de cadenas válidas en TOML.
+  renderRule = r: ''
+
+    [[rule]]
+    name = ${builtins.toJSON r.name}
+  '' + lib.optionalString (r.ac != null) ''
+    ac = ${lib.boolToString r.ac}
+  '' + lib.optionalString (r.process != [ ]) ''
+    process = ${builtins.toJSON r.process}
+  '' + lib.optionalString (r.cpuTempAbove != null) ''
+    cpu_temp_above = ${toString r.cpuTempAbove}
+    hysteresis = ${toString r.hysteresis}
+  '' + ''
+    actions = ${builtins.toJSON r.actions}
+  '';
+  configFile = pkgs.writeText "rog-g614-config.toml" (''
     socket_path = "/run/rog-g614d.sock"
     socket_group = ${builtins.toJSON cfg.socketGroup}
     state_path = "/var/lib/rog-g614/state.json"
@@ -19,7 +34,7 @@ let
     initial_aura_color = ${builtins.toJSON cfg.initialAuraColor}
     initial_aura_mode = "${cfg.initialAuraMode}"
     initial_kbd_brightness = ${toString cfg.initialKeyboardBrightness}
-  '';
+  '' + lib.concatMapStrings renderRule cfg.rules);
 in
 {
   options.services.rog-g614 = {
@@ -100,6 +115,50 @@ in
       type = lib.types.ints.between 0 3;
       default = 2;
       description = "Brillo inicial del teclado (0..3) vía HID 0x5a.";
+    };
+
+    rules = lib.mkOption {
+      default = [ ];
+      description = ''
+        Perfiles automáticos (bloques [[rule]]). Condiciones con AND; gana la última regla que
+        coincide y sus acciones se aplican una vez al activarse. El daemon no arranca si alguna es inválida.
+      '';
+      example = [
+        { name = "juego"; process = [ "steam" ]; actions = [ "profile set performance" ]; }
+        { name = "calor"; cpuTempAbove = 95; actions = [ "profile set quiet" ]; }
+      ];
+      type = lib.types.listOf (lib.types.submodule {
+        options = {
+          name = lib.mkOption {
+            type = lib.types.strMatching "[a-z0-9_-]+";
+            description = "Nombre de la regla (a-z, 0-9, _ y -).";
+          };
+          ac = lib.mkOption {
+            type = lib.types.nullOr lib.types.bool;
+            default = null;
+            description = "Condición: cargador conectado (true) o en batería (false).";
+          };
+          process = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            description = "Condición: corre alguno de estos procesos (nombre exacto de /proc/<pid>/comm, máx. 15 caracteres).";
+          };
+          cpuTempAbove = lib.mkOption {
+            type = lib.types.nullOr (lib.types.ints.between 0 255);
+            default = null;
+            description = "Condición: temperatura de CPU (°C) con histéresis.";
+          };
+          hysteresis = lib.mkOption {
+            type = lib.types.ints.between 0 255;
+            default = 5;
+            description = "Grados bajo cpuTempAbove para desactivar la regla.";
+          };
+          actions = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            description = "Comandos del protocolo (p. ej. \"profile set performance\"); nunca shell.";
+          };
+        };
+      });
     };
   };
 

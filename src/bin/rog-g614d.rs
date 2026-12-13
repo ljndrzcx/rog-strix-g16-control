@@ -5,15 +5,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use rog_g614::config::Config;
+use rog_g614::config::{Config, Rule};
 use rog_g614::hid::aura::{set_aura_effect, set_kbd_brightness, AuraMode, AuraSpeed, AuraZone, Rgb};
 use rog_g614::input::evdev::{
     discover_asus_inputs, grab_device, read_event, VirtualKeyboard, EV_KEY, EV_SYN, SYN_REPORT,
@@ -86,30 +87,36 @@ fn main() {
         .map(|w| w[1].as_str())
         .unwrap_or("/etc/rog-g614/config.toml");
 
-    let cfg = Arc::new(Config::load(cfg_path));
+    let cfg = Arc::new(Config::load(cfg_path).unwrap_or_else(|e| {
+        eprintln!("[rog-g614d] Error fatal en la configuración {cfg_path}: {e}");
+        std::process::exit(1);
+    }));
     eprintln!("[rog-g614d] Iniciando daemon (config: {cfg_path})");
 
     let persisted = Arc::new(Mutex::new(PersistedState::load(Path::new(&cfg.state_path))));
     let last_profile = Arc::new(Mutex::new(profile::read_profile().ok()));
     let kbd_brightness = Arc::new(AtomicU8::new(cfg.initial_kbd_brightness.unwrap_or(2).min(3)));
+    let active_rule = Arc::new(AtomicUsize::new(NO_RULE));
 
     // 1. Aplicar ajustes iniciales + restaurar último estado RGB/brillo guardado.
     apply_power_profile(&cfg, battery::is_ac_online(), &last_profile);
     restore_hardware_state(&cfg, &persisted, &kbd_brightness);
 
-    // 2. Hilo watcher AC/Batería (solo escribe cuando cambia el estado real).
+    // 2. Hilo de sondeo: cargador (AC/batería) y luego reglas automáticas.
     {
         let cfg_ac = Arc::clone(&cfg);
         let lp_ac = Arc::clone(&last_profile);
+        let st_ac = Arc::clone(&persisted);
+        let br_ac = Arc::clone(&kbd_brightness);
+        let mut engine = RuleEngine::new(cfg.rules.len(), Arc::clone(&active_rule));
         thread::spawn(move || {
             let mut last = battery::is_ac_online();
             loop {
                 thread::sleep(Duration::from_secs(3));
                 let now = battery::is_ac_online();
-                if now != last {
-                    last = now;
-                    apply_power_profile(&cfg_ac, now, &lp_ac);
-                }
+                let changed = now != last;
+                last = now;
+                engine.step(&cfg_ac, now, changed, &lp_ac, &st_ac, &br_ac);
             }
         });
     }
@@ -184,7 +191,7 @@ fn main() {
 
     for stream in listener.incoming() {
         match stream {
-            Ok(s) => handle_client(s, &cfg, &last_profile, &persisted, &kbd_brightness),
+            Ok(s) => handle_client(s, &cfg, &last_profile, &persisted, &kbd_brightness, &active_rule),
             Err(e) => eprintln!("[rog-g614d] Error aceptando conexión: {e}"),
         }
     }
@@ -311,6 +318,129 @@ fn apply_power_profile(
                 *guard = Some(p);
             }
             eprintln!("[rog-g614d] Perfil automático aplicado: {}", p.as_str());
+        }
+    }
+}
+
+/// Valor de `active_rule` cuando ninguna regla gana.
+const NO_RULE: usize = usize::MAX;
+
+/// Respuesta de `rules`: la regla activa y cada regla con sus condiciones y acciones.
+fn rules_report(cfg: &Config, active: usize) -> String {
+    let mut out = format!("activa: {}", cfg.rules.get(active).map_or("ninguna", |r| r.name.as_str()));
+    for r in &cfg.rules {
+        let actions: Vec<String> = r.actions.iter().map(|a| a.to_string()).collect();
+        out.push_str(&format!("\n{}: {} -> {}", r.name, r.conditions(), actions.join("; ")));
+    }
+    out
+}
+
+/// Nombres `comm` de los procesos vivos (escaneo de `/proc/<pid>/comm`).
+fn scan_comms() -> HashSet<String> {
+    let Ok(dir) = fs::read_dir(sys_path("/proc")) else {
+        return HashSet::new();
+    };
+    dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        // Un proceso que muere durante el escaneo simplemente no cuenta.
+        .filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
+        .map(|c| c.trim_end_matches('\n').to_string())
+        .collect()
+}
+
+/// Estado de las reglas automáticas: la activa y el pestillo de histéresis de cada una.
+struct RuleEngine {
+    hot: Vec<bool>,
+    active: Option<usize>,
+    /// Copia para `handle_client` (`rules`); `NO_RULE` si no hay activa.
+    shared: Arc<AtomicUsize>,
+}
+
+impl RuleEngine {
+    fn new(n: usize, shared: Arc<AtomicUsize>) -> Self {
+        Self { hot: vec![false; n], active: None, shared }
+    }
+
+    /// Gana la última regla del archivo cuyas condiciones se cumplen todas.
+    fn winner(&mut self, rules: &[Rule], ac: Option<bool>) -> Option<usize> {
+        let procs = if rules.iter().any(|r| !r.process.is_empty()) { scan_comms() } else { HashSet::new() };
+        let temp = if rules.iter().any(|r| r.cpu_temp_above.is_some()) { fans::read_cpu_temp_c() } else { None };
+        let mut win = None;
+        for (i, r) in rules.iter().enumerate() {
+            if let Some(n) = r.cpu_temp_above {
+                // Sin lectura, la regla se apaga: es más seguro que quedarse en un perfil de emergencia.
+                self.hot[i] = match temp {
+                    Some(t) if t >= f32::from(n) => true,
+                    Some(t) if t < f32::from(n) - f32::from(r.hysteresis) => false,
+                    Some(_) => self.hot[i],
+                    None => false,
+                };
+            }
+            let ok = r.ac.is_none_or(|w| ac == Some(w))
+                && (r.process.is_empty() || r.process.iter().any(|p| procs.contains(p)))
+                && (r.cpu_temp_above.is_none() || self.hot[i]);
+            if ok {
+                win = Some(i);
+            }
+        }
+        win
+    }
+
+    /// Un ciclo del sondeo. Orden fijo: primero el cargador, después la regla, que tiene la última palabra.
+    fn step(
+        &mut self,
+        cfg: &Config,
+        ac: Option<bool>,
+        ac_changed: bool,
+        last_profile: &Mutex<Option<profile::PlatformProfile>>,
+        persisted: &Mutex<PersistedState>,
+        kbd_brightness: &AtomicU8,
+    ) {
+        if ac_changed {
+            apply_power_profile(cfg, ac, last_profile);
+        }
+        let win = self.winner(&cfg.rules, ac);
+        let prev = std::mem::replace(&mut self.active, win);
+        self.shared.store(win.unwrap_or(NO_RULE), Ordering::Relaxed);
+        let name = |i: Option<usize>| i.and_then(|i| cfg.rules.get(i)).map_or("ninguna", |r| r.name.as_str());
+        if prev != win {
+            if prev.is_some() {
+                eprintln!("[rog-g614d] Regla '{}' desactivada", name(prev));
+            }
+            if win.is_some() {
+                eprintln!("[rog-g614d] Regla '{}' activada", name(win));
+            }
+        }
+        match win {
+            // Por flanco: solo al pasar a ganar. Tras un cambio de cargador se reaplica porque el perfil AC/batería la pisó.
+            Some(i) if prev != win || ac_changed => {
+                if let Some(rule) = cfg.rules.get(i) {
+                    apply_rule(rule, last_profile);
+                }
+            }
+            None if prev.is_some() => {
+                // Si el cargador cambió en este mismo ciclo, el perfil AC/batería ya se aplicó arriba.
+                if !ac_changed {
+                    apply_power_profile(cfg, ac, last_profile);
+                }
+                restore_hardware_state(cfg, persisted, kbd_brightness);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Ejecuta las acciones de una regla; un fallo se registra y no corta las demás. No se persisten:
+/// al desactivarse, `restore_hardware_state` devuelve el RGB guardado por la usuaria.
+fn apply_rule(rule: &Rule, last_profile: &Mutex<Option<profile::PlatformProfile>>) {
+    for cmd in &rule.actions {
+        if let Err(e) = cmd.execute() {
+            eprintln!("[rog-g614d] Aviso: regla '{}': falló '{cmd}': {e}", rule.name);
+        }
+    }
+    if rule.actions.iter().any(|c| matches!(c, Command::ProfileNext | Command::ProfileSet(_))) {
+        if let Ok(mut guard) = last_profile.lock() {
+            *guard = profile::read_profile().ok();
         }
     }
 }
@@ -465,6 +595,7 @@ fn handle_client(
     last_profile: &Mutex<Option<profile::PlatformProfile>>,
     persisted: &Mutex<PersistedState>,
     kbd_brightness: &AtomicU8,
+    active_rule: &AtomicUsize,
 ) {
     // El accept es secuencial: un cliente lento o que no lee no puede congelar el socket para todos.
     let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
@@ -498,6 +629,11 @@ fn handle_client(
     if cmd == Command::Restore {
         restore_hardware_state(cfg, persisted, kbd_brightness);
         let _ = stream.write_all("OK\nEstado restaurado (batería, curvas y RGB)\n".as_bytes());
+        return;
+    }
+
+    if cmd == Command::Rules {
+        let _ = stream.write_all(format!("OK\n{}\n", rules_report(cfg, active_rule.load(Ordering::Relaxed))).as_bytes());
         return;
     }
 
@@ -567,6 +703,7 @@ mod tests {
                 &Mutex::new(None),
                 &Mutex::new(PersistedState::default()),
                 &AtomicU8::new(2),
+                &AtomicUsize::new(NO_RULE),
             );
             tx.send(()).unwrap();
         });
@@ -580,7 +717,7 @@ mod tests {
         let w = thread::spawn(move || send(&mut writer));
         let t = Instant::now();
         let cfg = Config::default();
-        handle_client(server, &cfg, &Mutex::new(None), &Mutex::new(PersistedState::default()), &AtomicU8::new(2));
+        handle_client(server, &cfg, &Mutex::new(None), &Mutex::new(PersistedState::default()), &AtomicU8::new(2), &AtomicUsize::new(NO_RULE));
         let took = t.elapsed();
         let mut out = Vec::new();
         let _ = client.read_to_end(&mut out); // el cierre con datos sin leer puede dar ECONNRESET tras la respuesta
@@ -888,11 +1025,133 @@ mod fs_tests {
         assert!(run_hotkey_listener(&r.p("/nope"), &c, &br, &Mutex::new(None), &st()).is_err());
     }
 
+    const HWMON: &str = "/sys/class/hwmon/hwmon0/temp1_input";
+
+    /// Config con reglas y perfiles distinguibles: AC=balanced, batería=quiet.
+    fn rcfg(r: &Root, rules: &str) -> Config {
+        let c = Config::parse(rules).unwrap();
+        Config { ac_profile: Some(profile::PlatformProfile::Balanced), bat_profile: Some(profile::PlatformProfile::Quiet), charge_limit: Some(70), rules: c.rules, ..cfg(r) }
+    }
+
+    fn engine(c: &Config) -> RuleEngine {
+        RuleEngine::new(c.rules.len(), Arc::new(AtomicUsize::new(NO_RULE)))
+    }
+
+    fn step(e: &mut RuleEngine, c: &Config, ac: Option<bool>, changed: bool) {
+        e.step(c, ac, changed, &Mutex::new(None), &st(), &AtomicU8::new(0));
+    }
+
+    const RULES: &str = "[[rule]]\nname = \"juego\"\nprocess = \"steam\"\nactions = [\"profile set performance\"]\n\
+                         [[rule]]\nname = \"calor\"\ncpu_temp_above = 95\nactions = [\"profile set quiet\"]\n";
+
+    fn temp(r: &Root, c: u32) {
+        r.w("/sys/class/hwmon/hwmon0/name", "k10temp\n").w(HWMON, &format!("{}\n", c * 1000));
+    }
+
+    #[test]
+    fn last_matching_rule_wins_and_applies_once() {
+        let r = Root::new();
+        r.curves().w(PROFILE, "balanced\n").w(LIMIT, "100\n");
+        temp(&r, 60);
+        let c = rcfg(&r, RULES);
+        let mut e = engine(&c);
+        step(&mut e, &c, Some(true), false);
+        assert_eq!((e.active, r.r(PROFILE)), (None, "balanced\n".into()));
+        // `steam` exacto: `steamwebhelper` y un directorio no numérico no cuentan.
+        r.w("/proc/20/comm", "steamwebhelper\n").w("/proc/self/comm", "steam\n");
+        step(&mut e, &c, Some(true), false);
+        assert_eq!(e.active, None);
+        r.w("/proc/21/comm", "steam\n");
+        step(&mut e, &c, Some(true), false);
+        assert_eq!((e.active, r.r(PROFILE)), (Some(0), "performance\n".into()));
+        assert_eq!(e.shared.load(Ordering::Relaxed), 0);
+        // Por flanco: un cambio manual no se pisa en el ciclo siguiente.
+        r.w(PROFILE, "balanced\n");
+        step(&mut e, &c, Some(true), false);
+        assert_eq!(r.r(PROFILE), "balanced\n");
+        // Coinciden las dos: gana la última del archivo (`calor`).
+        temp(&r, 96);
+        step(&mut e, &c, Some(true), false);
+        assert_eq!((e.active, r.r(PROFILE)), (Some(1), "quiet\n".into()));
+        // Al dejar de ganar ninguna, vuelve el perfil AC y se reaplica el estado guardado (límite de carga).
+        assert_eq!(r.r(LIMIT), "100\n");
+        std::fs::remove_dir_all(r.p("/proc/21")).unwrap();
+        temp(&r, 80);
+        step(&mut e, &c, Some(true), false);
+        assert_eq!((e.active, r.r(PROFILE), r.r(LIMIT)), (None, "balanced\n".into(), "70\n".into()));
+        assert_eq!(e.shared.load(Ordering::Relaxed), NO_RULE);
+    }
+
+    #[test]
+    fn temperature_rule_has_hysteresis() {
+        let r = Root::new();
+        r.curves().w(PROFILE, "balanced\n");
+        let c = rcfg(&r, RULES);
+        let mut e = engine(&c);
+        for (t, active) in [(94, None), (95, Some(1)), (92, Some(1)), (89, None), (92, None), (95, Some(1))] {
+            temp(&r, t);
+            step(&mut e, &c, Some(true), false);
+            assert_eq!(e.active, active, "{t} °C");
+        }
+        // Sin lectura del sensor la regla se apaga.
+        std::fs::remove_dir_all(r.p("/sys/class/hwmon/hwmon0")).unwrap();
+        step(&mut e, &c, Some(true), false);
+        assert_eq!(e.active, None);
+    }
+
+    #[test]
+    fn ac_condition_and_charger_order() {
+        let r = Root::new();
+        r.curves().w(PROFILE, "balanced\n").w("/proc/5/comm", "steam\n");
+        let c = rcfg(&r, &format!("{RULES}[[rule]]\nname = \"red\"\nac = true\nprocess = \"steam\"\nactions = [\"battery limit 50\", \"profile set performance\"]\n"));
+        let mut e = engine(&c);
+        // El cargador cambia a la vez que la regla se activa: primero perfil de batería, luego la regla, que gana.
+        step(&mut e, &c, Some(false), true);
+        assert_eq!((e.active, r.r(PROFILE)), (Some(0), "performance\n".into()));
+        // Cambia el cargador con la regla activa: el perfil AC/batería la pisaría, así que se reaplica.
+        step(&mut e, &c, Some(true), true);
+        assert_eq!((e.active, r.r(PROFILE)), (Some(2), "performance\n".into()));
+        // Un fallo en una acción (sin batería) no corta la siguiente ni tumba nada.
+        r.w(PROFILE, "balanced\n");
+        step(&mut e, &c, Some(true), false);
+        assert_eq!(r.r(PROFILE), "balanced\n");
+        // La regla se desactiva en el mismo ciclo que el cargador: un solo perfil, el del cargador.
+        std::fs::remove_dir_all(r.p("/proc/5")).unwrap();
+        step(&mut e, &c, Some(false), true);
+        assert_eq!((e.active, r.r(PROFILE)), (None, "quiet\n".into()));
+    }
+
+    #[test]
+    fn failing_action_does_not_stop_the_next_one() {
+        let r = Root::new();
+        r.curves().w(PROFILE, "balanced\n").w("/proc/5/comm", "steam\n");
+        let c = rcfg(&r, "[[rule]]\nname = \"x\"\nprocess = \"steam\"\nactions = [\"battery limit 50\", \"profile set performance\"]\n");
+        step(&mut engine(&c), &c, Some(true), false);
+        assert_eq!(r.r(PROFILE), "performance\n");
+    }
+
+    #[test]
+    fn rules_command_reports_active_rule() {
+        let r = Root::new();
+        let c = rcfg(&r, RULES);
+        let (last, s, br) = (Mutex::new(None), st(), AtomicU8::new(0));
+        let ask = |a: usize| talk_with("rules\n", &c, &last, &s, &br, &AtomicUsize::new(a));
+        let list = "juego: process=steam -> profile set performance\ncalor: cpu_temp_above=95 hysteresis=5 -> profile set quiet\n";
+        assert_eq!(ask(NO_RULE), format!("OK\nactiva: ninguna\n{list}"));
+        assert_eq!(ask(1), format!("OK\nactiva: calor\n{list}"));
+        let none = rcfg(&r, "");
+        assert_eq!(talk("rules\n", &none, &last, &s, &br), "OK\nactiva: ninguna\n");
+    }
+
     fn talk(line: &str, c: &Config, last: &Mutex<Option<profile::PlatformProfile>>, s: &Mutex<PersistedState>, br: &AtomicU8) -> String {
+        talk_with(line, c, last, s, br, &AtomicUsize::new(NO_RULE))
+    }
+
+    fn talk_with(line: &str, c: &Config, last: &Mutex<Option<profile::PlatformProfile>>, s: &Mutex<PersistedState>, br: &AtomicU8, active: &AtomicUsize) -> String {
         let (server, mut client) = UnixStream::pair().unwrap();
         client.write_all(line.as_bytes()).unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
-        handle_client(server, c, last, s, br);
+        handle_client(server, c, last, s, br, active);
         let mut out = String::new();
         std::io::Read::read_to_string(&mut client, &mut out).unwrap();
         out

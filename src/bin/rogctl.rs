@@ -195,6 +195,7 @@ USO:
   rogctl aura leds <id:RRGGBB,...>           Color por LED (hasta 8) vía HID LampArray
   rogctl aura autonomous <on|off>            Cambia LampArray AutonomousMode (on=Aura 0x5d, off=host)
 
-  rogctl restore                             Reaplica límite de carga, curvas y RGB guardados (requiere el daemon)"
+  rogctl restore                             Reaplica límite de carga, curvas y RGB guardados (requiere el daemon)
+  rogctl rules                               Regla automática activa y lista de reglas (requiere el daemon)"
     );
 }

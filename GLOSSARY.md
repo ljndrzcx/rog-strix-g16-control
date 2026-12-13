@@ -33,6 +33,10 @@ _Evitar_: silent, turbo, modo de energía, power profile
 El perfil que se aplica solo al conectar o desconectar el cargador.
 _Evitar_: perfil de corriente, perfil enchufado
 
+**Regla**:
+Un bloque `[[rule]]` de la config. Sus condiciones (cargador, proceso, temperatura de CPU) se combinan con AND. Cuando una regla pasa a ser la ganadora (la última del archivo que coincide), el daemon aplica una vez sus acciones, que son comandos del protocolo y nunca de shell. Al dejar de coincidir vuelve el perfil AC/batería.
+_Evitar_: automatización, trigger, perfil automático (para la regla en sí)
+
 **Límite de carga**:
 El porcentaje máximo (40–100) hasta el que se deja cargar la batería.
 _Evitar_: battery limit, límite de batería, charge mode (es otro ajuste distinto)

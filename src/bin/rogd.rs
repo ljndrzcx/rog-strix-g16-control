@@ -248,8 +248,9 @@ fn main() {
 
     // 5. Servidor Unix socket seguro (0660 root:<socket_group>).
     let sock_path = Path::new(&cfg.socket_path);
-    if sock_path.exists() {
-        let _ = fs::remove_file(sock_path);
+    if let Err(msg) = clear_stale_socket(sock_path) {
+        eprintln!("[rogd] Error fatal: {msg}");
+        std::process::exit(1);
     }
     let listener = UnixListener::bind(sock_path).unwrap_or_else(|e| {
         eprintln!("[rogd] Error fatal al crear socket {}: {e}", sock_path.display());
@@ -393,6 +394,18 @@ fn apply_power_profile(
             eprintln!("[rogd] Perfil automático aplicado: {}", p.as_str());
         }
     }
+}
+
+/// Borra un socket que quedó de una ejecución anterior. Si alguien todavía acepta conexiones en él,
+/// otro rogd está vivo: borrarlo lo dejaría sin socket pero con reglas y teclas activas (doble acción).
+fn clear_stale_socket(path: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    if UnixStream::connect(path).is_ok() {
+        return Err(format!("rogd is already running ({} accepts connections)", path.display()));
+    }
+    fs::remove_file(path).map_err(|e| format!("could not remove stale socket {}: {e}", path.display()))
 }
 
 /// En modo simulado, error si la config usa el socket o el estado de producción.
@@ -1005,6 +1018,23 @@ mod fs_tests {
         fs::set_permissions(r.p("/sock"), fs::Permissions::from_mode(0o644)).unwrap();
         configure_socket_permissions(&r.p("/sock"), "missing");
         assert_eq!(fs::metadata(r.p("/sock")).unwrap().mode() & 0o777, 0o660);
+    }
+
+    #[test]
+    fn stale_socket_is_removed_but_a_live_one_is_kept() {
+        let r = Root::new();
+        let p = r.p("/run/rogd.sock");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        assert!(clear_stale_socket(&p).is_ok());
+        // Vivo: alguien escucha.
+        let listener = UnixListener::bind(&p).unwrap();
+        let e = clear_stale_socket(&p).unwrap_err();
+        assert!(e.contains("already running"), "{e}");
+        assert!(p.exists());
+        // Muerto: el archivo quedó pero nadie escucha.
+        drop(listener);
+        assert!(clear_stale_socket(&p).is_ok());
+        assert!(!p.exists());
     }
 
     #[test]

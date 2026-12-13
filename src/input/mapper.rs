@@ -36,7 +36,18 @@ impl CopilotMapper {
         let has_copilot_down = events.contains(&(KEY_LEFTMETA, 1))
             && events.contains(&(KEY_LEFTSHIFT, 1))
             && events.contains(&(KEY_F23, 1));
-        if has_copilot_down && !self.copilot_active {
+        if has_copilot_down && self.copilot_active {
+            // Chord repeated while RCtrl is already held: emit nothing for it, so Super+Shift don't
+            // leak to the desktop and RCtrl isn't pressed twice. Other keys in the frame pass through.
+            let mut out = Vec::new();
+            for &(c, v) in events {
+                if !matches!((c, v), (KEY_LEFTMETA, 1) | (KEY_LEFTSHIFT, 1) | (KEY_F23, 1)) {
+                    out.extend(self.process(c, v));
+                }
+            }
+            return out;
+        }
+        if has_copilot_down {
             self.lmeta_down = true;
             self.lshift_down = true;
             self.copilot_active = true;
@@ -79,7 +90,8 @@ impl CopilotMapper {
                 out.push(KeyOut { code: KEY_LEFTMETA, value: 0 });
                 out.push(KeyOut { code: KEY_RIGHTCTRL, value: 1 });
             }
-            (KEY_F23, 2) if self.copilot_active => {
+            // A second F23 down while active: RCtrl is already held, don't press it again.
+            (KEY_F23, 1 | 2) if self.copilot_active => {
                 // Suppress F23 autorepeat while Copilot acts as RCtrl.
             }
             (KEY_F23, 0) if self.copilot_active => {
@@ -209,8 +221,9 @@ mod more_tests {
         m.process(KEY_LEFTMETA, 1);
         m.process(KEY_LEFTSHIFT, 1);
         m.process(KEY_F23, 1);
-        assert_eq!(m.process(KEY_F23, 1), [k(KEY_RIGHTCTRL, 1)]);
+        assert_eq!(m.process(KEY_F23, 1), []);
         assert_eq!(m.process(KEY_F23, 2), []);
+        assert_eq!(m.process(KEY_F23, 0), [k(KEY_RIGHTCTRL, 0)]);
     }
 
     #[test]
@@ -220,7 +233,9 @@ mod more_tests {
         assert_eq!(out, [k(KEY_RIGHTCTRL, 1), k(46, 1)]);
         // Already active: the same frame doesn't emit RCtrl again; modifiers pass one by one.
         let again = m.process_frame(&[(KEY_LEFTMETA, 1), (KEY_LEFTSHIFT, 1), (KEY_F23, 1)]);
-        assert_eq!(again, [k(KEY_LEFTMETA, 1), k(KEY_LEFTSHIFT, 1), k(KEY_RIGHTCTRL, 1)]);
+        assert_eq!(again, []);
+        // The modifier releases are still swallowed and F23 up releases RCtrl once.
+        assert_eq!(m.process_frame(&[(KEY_F23, 0), (KEY_LEFTSHIFT, 0), (KEY_LEFTMETA, 0)]), [k(KEY_RIGHTCTRL, 0)]);
         // Partial frame: not a chord.
         let mut p = CopilotMapper::new();
         assert_eq!(p.process_frame(&[(KEY_LEFTMETA, 1), (KEY_F23, 1)]), [k(KEY_LEFTMETA, 1), k(KEY_RIGHTCTRL, 1)]);

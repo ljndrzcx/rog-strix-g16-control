@@ -319,46 +319,66 @@ fn parse_group_gid(content: &str, group_name: &str) -> Option<u32> {
     })
 }
 
+/// Anota un paso de `restore` que falló; un nodo ausente (`NotFound`) no cuenta.
+fn restore_step(failed: &mut Vec<String>, what: String, r: io::Result<()>) {
+    if let Err(e) = r {
+        if e.kind() != io::ErrorKind::NotFound {
+            eprintln!("[rogd] Aviso: restore: {what}: {e}");
+            failed.push(format!("{what}: {e}"));
+        }
+    }
+}
+
+/// Reaplica el estado guardado. Devuelve los pasos que fallaron (vacío = todo bien), para que
+/// `restore` conteste `ERR` y la unidad de reanudación reintente.
+/// - Lo que viene de la config (límite, curvas, color y brillo iniciales) no cuenta como fallo si el
+///   nodo no existe (`NotFound`): ese modelo no lo tiene.
+/// - Un comando guardado sí cuenta siempre: ya funcionó una vez, así que un nodo ausente suele ser el
+///   HID que aún no reapareció tras la suspensión.
 fn restore_hardware_state(
     cfg: &Config,
     persisted: &Mutex<PersistedState>,
     kbd_brightness: &AtomicU8,
-) {
+) -> Vec<String> {
     let _hw = hw_lock();
     let state = persisted.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut failed = Vec::new();
 
     // El límite que el usuario puso con el daemon en marcha gana al de la config.
     if let Some(limit) = state.charge_limit.or(cfg.charge_limit) {
-        if let Err(e) = battery::set_charge_limit(limit) {
-            eprintln!("[rogd] Aviso: no se pudo aplicar charge_limit={limit}: {e}");
-        }
+        restore_step(&mut failed, format!("charge_limit={limit}"), battery::set_charge_limit(limit));
     }
-    let _ = if state.fans_auto { fans::reset_fans_auto() } else { fans::enable_custom_curves() };
+    if state.fans_auto {
+        restore_step(&mut failed, "fan auto".into(), fans::reset_fans_auto());
+    } else {
+        restore_step(&mut failed, "fan curves".into(), fans::enable_custom_curves());
+    }
 
     if let Some(cmd) = state.last_brightness_cmd.as_deref().and_then(saved_command) {
-        if cmd.execute().is_ok() {
-            if let Command::AuraBrightness(lvl) = cmd {
-                kbd_brightness.store(lvl, Ordering::Relaxed);
+        match cmd.execute() {
+            Ok(_) => {
+                if let Command::AuraBrightness(lvl) = cmd {
+                    kbd_brightness.store(lvl, Ordering::Relaxed);
+                }
             }
+            Err(e) => failed.push(format!("{cmd}: {e}")),
         }
     } else if let Some(lvl) = cfg.initial_kbd_brightness {
-        let _ = set_kbd_brightness(lvl);
+        restore_step(&mut failed, format!("initial_kbd_brightness={lvl}"), set_kbd_brightness(lvl));
     }
 
     if let Some(cmd) = state.last_aura_cmd.as_deref().and_then(saved_command) {
-        let _ = cmd.execute();
+        if let Err(e) = cmd.execute() {
+            failed.push(format!("{cmd}: {e}"));
+        }
     } else if let Some(ref hex) = cfg.initial_aura_color {
         if let Ok(rgb) = Rgb::from_hex(hex) {
             let mode = AuraMode::from_str(&cfg.initial_aura_mode).unwrap_or(AuraMode::Static);
-            let _ = set_aura_effect(
-                AuraZone::All,
-                mode,
-                rgb,
-                Rgb { r: 0, g: 0, b: 0 },
-                AuraSpeed::Med,
-            );
+            let r = set_aura_effect(AuraZone::All, mode, rgb, Rgb { r: 0, g: 0, b: 0 }, AuraSpeed::Med);
+            restore_step(&mut failed, format!("initial_aura_color={hex}"), r);
         }
     }
+    failed
 }
 
 /// Comando guardado en `state.json`. Las versiones previas al parser estricto guardaban la línea
@@ -758,8 +778,13 @@ fn handle_client(
     }
 
     if cmd == Command::Restore {
-        restore_hardware_state(cfg, persisted, kbd_brightness);
-        let _ = stream.write_all("OK\nEstado restaurado (batería, curvas y RGB)\n".as_bytes());
+        let failed = restore_hardware_state(cfg, persisted, kbd_brightness);
+        let reply = if failed.is_empty() {
+            "OK\nEstado restaurado (batería, curvas y RGB)\n".to_string()
+        } else {
+            format!("ERR\nRestauración incompleta: {}\n", failed.join("; "))
+        };
+        let _ = stream.write_all(reply.as_bytes());
         return;
     }
 
@@ -1394,6 +1419,13 @@ mod fs_tests {
         assert_eq!(s.lock().unwrap().charge_limit, Some(66));
         assert_eq!(talk("restore\n", &c, &last, &s, &br), "OK\nEstado restaurado (batería, curvas y RGB)\n");
         assert_eq!(r.r(LIMIT), "66\n");
+        // Un comando guardado que ya no se puede aplicar (aquí no hay HID) hace que restore conteste ERR,
+        // para que la unidad de reanudación reintente; lo que no existe en la config no cuenta.
+        s.lock().unwrap().last_aura_cmd = Some("aura color ff0000".into());
+        let rep = talk("restore\n", &c, &last, &s, &br);
+        assert!(rep.starts_with("ERR\nRestauración incompleta: aura color ff0000"), "{rep}");
+        assert_eq!(r.r(LIMIT), "66\n");
+        s.lock().unwrap().last_aura_cmd = None;
         assert_eq!(talk("", &c, &last, &s, &br), "ERR\nComando vacío\n");
         assert_eq!(talk("aura color ff0000 breath\n", &c, &last, &s, &br), "ERR\nModo Aura inválido 'breath'\n");
         assert_eq!(talk("restore ya\n", &c, &last, &s, &br), "ERR\nSobran argumentos: 'ya'\n");

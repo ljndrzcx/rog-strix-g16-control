@@ -750,6 +750,8 @@ mod tests {
     #[test]
     fn fan_channel_curve_spec_and_presets_path() {
         let mut app = AppState::new();
+        app.caps = full_caps();
+        app.apply_caps();
         app.fan_channel_idx = 0;
         assert_eq!(app.fan_channel().label(), "cpu");
         app.fan_channel_idx = 1;
@@ -780,6 +782,8 @@ mod tests {
         }
 
         let mut app = AppState::new();
+        app.caps = full_caps();
+        app.apply_caps();
         app.cmd_runner = mock_ok;
         let tmp = std::env::temp_dir().join("rog_g614_tui_state_save_test.json");
         app.presets_path = tmp.clone();

@@ -2,6 +2,7 @@
 
 let
   cfg = config.services.rog-g614;
+  sleepTargets = [ "suspend.target" "hibernate.target" "hybrid-sleep.target" "suspend-then-hibernate.target" ];
   # toJSON escapa comillas y barras: un comando con `"` ya no rompe el TOML.
   formatList = xs: "[${lib.concatMapStringsSep ", " toString xs}]";
   # toJSON da cadenas y listas de cadenas válidas en TOML.
@@ -201,11 +202,16 @@ in
 
     systemd.services.rog-g614-resume = {
       description = "Restore ROG G614PR RGB, charge limit and custom fan curves after suspend";
-      after = [ "post-resume.target" "rog-g614d.service" ];
-      wantedBy = [ "post-resume.target" ];
+      # post-resume.target no existe en systemd: un oneshot "WantedBy+After" de cada
+      # target de suspensión es el patrón estándar para correr justo al despertar.
+      after = sleepTargets ++ [ "rog-g614d.service" ];
+      wantedBy = sleepTargets;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${cfg.package}/bin/rogctl restore";
+        # Al salir de s2idle el HID puede tardar en reaparecer: reintenta en vez de fallar.
+        Restart = "on-failure";
+        RestartSec = 2;
       };
     };
   };

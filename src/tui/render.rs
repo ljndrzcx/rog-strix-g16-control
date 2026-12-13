@@ -860,6 +860,8 @@ mod tests {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let theme = Theme::for_mode(mode);
             let mut app = AppState::new();
+            app.caps = crate::tui::state::full_caps();
+            app.apply_caps();
             app.theme_watcher.set_mode(mode);
             app.cpu_temp = Some(85.0);
             app.fan_rpms = [Some(3000), Some(6000), Some(0)];
@@ -958,6 +960,8 @@ mod tests {
     #[test]
     fn renders_power_and_fans_tabs_selections_and_bars() {
         let mut app = AppState::new();
+        app.caps = crate::tui::state::full_caps();
+        app.apply_caps();
         app.theme_watcher.set_mode(ThemeMode::Light);
         let theme = app.theme();
         app.tab = ActiveTab::Power;

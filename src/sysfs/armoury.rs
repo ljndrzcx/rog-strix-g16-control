@@ -17,8 +17,18 @@ pub struct ArmouryAttr {
     pub read_only: bool,
 }
 
-pub fn attr_dir(name: &str) -> PathBuf {
-    sys_path(ARMOURY_ROOT).join(name)
+/// Carpeta del atributo bajo `ARMOURY_ROOT`. Valida el nombre: así ningún llamador puede salir de la raíz.
+pub fn attr_dir(name: &str) -> io::Result<PathBuf> {
+    check_name(name)?;
+    Ok(sys_path(ARMOURY_ROOT).join(name))
+}
+
+/// El nombre llega del socket: sin este filtro `../..` escapa de ARMOURY_ROOT y root escribe fuera.
+fn check_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Atributo inválido '{name}'")));
+    }
+    Ok(())
 }
 
 pub fn read_attr(name: &str) -> io::Result<ArmouryAttr> {
@@ -26,13 +36,7 @@ pub fn read_attr(name: &str) -> io::Result<ArmouryAttr> {
 }
 
 pub fn read_attr_from(root: &Path, name: &str) -> io::Result<ArmouryAttr> {
-    // El nombre llega del socket: sin este filtro `../..` escapa de ARMOURY_ROOT y root escribe fuera.
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Atributo inválido '{name}'"),
-        ));
-    }
+    check_name(name)?;
     let dir = root.join(name);
     let current = read_trimmed(dir.join("current_value"))?
         .parse::<i32>()
@@ -102,7 +106,7 @@ pub fn write_attr(name: &str, value: i32) -> io::Result<()> {
     let attr = read_attr(name)?;
     validate_attr_value(&attr, value)
         .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
-    write_value(attr_dir(name).join("current_value"), &value.to_string())
+    write_value(attr_dir(name)?.join("current_value"), &value.to_string())
 }
 
 pub fn pending_reboot() -> bool {
@@ -201,7 +205,10 @@ mod fs_tests {
         attr(&r, "bad", &[("current_value", "x\n")]);
         assert_eq!(read_attr("bad").unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(read_attr("missing").unwrap_err().kind(), io::ErrorKind::NotFound);
-        assert_eq!(attr_dir("nv_tgp"), r.path(&format!("{ARMOURY_ROOT}/nv_tgp")));
+        assert_eq!(attr_dir("nv_tgp").unwrap(), r.path(&format!("{ARMOURY_ROOT}/nv_tgp")));
+        for bad in ["", "..", "../x", "a/b", "nv tgp"] {
+            assert_eq!(attr_dir(bad).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
     }
 
     #[test]

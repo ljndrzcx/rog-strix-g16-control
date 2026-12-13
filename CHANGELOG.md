@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 "Karane" — 2026-12-13
+
+- **TUI**: translated all UI labels, tabs, shortcuts, and warnings to English; removed the `Daemon OK` / `Sin daemon` status badge from the header.
+- **Docs**: translated `SECURITY.md`, `GLOSSARY.md`, and ADRs to English and simplified prose across `README.md`, `SECURITY.md`, `CHANGELOG.md`, `GLOSSARY.md`, and `docs/adr/`.
+
 ## 1.0.0 "Karane" — 2026-12-13
 
 First stable release. The project is no longer tied to the G614PR: it detects what each ASUS ROG/TUF laptop supports (the G614PR remains the reference model).

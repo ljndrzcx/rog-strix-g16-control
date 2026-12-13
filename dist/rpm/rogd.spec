@@ -1,5 +1,5 @@
 Name:           rogd
-Version:        1.0.0
+Version:        1.0.1
 Release:        1%{?dist}
 Summary:        Lightweight Rust daemon, CLI and TUI for ASUS ROG/TUF laptops on Linux
 

@@ -81,11 +81,25 @@ impl Default for Config {
 
 impl Config {
     /// Loads a `key = value` file (flat subset of TOML) plus `[[rule]]` blocks.
-    /// No file means defaults; an invalid rule is an error (the daemon doesn't start with half-valid rules).
+    /// A missing file means defaults; any other read error (permissions, a directory, invalid UTF-8)
+    /// and an invalid rule are errors: the daemon doesn't start with a config it could not read.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
+        Ok(Self::load_opt(path)?.unwrap_or_default())
+    }
+
+    /// Like `load`, but a missing file is an error too. For a path the user named explicitly.
+    pub fn load_required(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        Self::load_opt(path)?.ok_or_else(|| format!("{} does not exist", path.display()))
+    }
+
+    /// `Ok(None)` only when the file does not exist.
+    pub fn load_opt(path: impl AsRef<Path>) -> Result<Option<Self>, String> {
+        let path = path.as_ref();
         match fs::read_to_string(path) {
-            Ok(content) => Self::parse(&content),
-            Err(_) => Ok(Self::default()),
+            Ok(content) => Self::parse(&content).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("could not read {}: {e}", path.display())),
         }
     }
 
@@ -367,6 +381,25 @@ mod load_tests {
         let c = Config::load(&p).unwrap();
         let _ = fs::remove_file(&p);
         c
+    }
+
+    #[test]
+    fn unreadable_file_is_an_error_not_defaults() {
+        let dir = std::env::temp_dir().join(format!("rog_cfg_dir_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(Config::load(&dir).is_err(), "a directory must not silently give defaults");
+        let p = dir.join("latin1.toml");
+        fs::write(&p, b"charge_limit = 60 # l\xedmite\n").unwrap();
+        let e = Config::load(&p).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(e.contains("could not read"), "{e}");
+    }
+
+    #[test]
+    fn load_required_rejects_a_missing_file() {
+        let e = Config::load_required("/nonexistent/rog.toml").unwrap_err();
+        assert!(e.contains("does not exist"), "{e}");
+        assert!(Config::load_opt("/nonexistent/rog.toml").unwrap().is_none());
     }
 
     #[test]

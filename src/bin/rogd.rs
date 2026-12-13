@@ -103,13 +103,20 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let cfg_path = args
-        .windows(2)
-        .find(|w| w[0] == "--config")
-        .map(|w| w[1].as_str())
-        .unwrap_or("/etc/rogd/config.toml");
+    let explicit_cfg = args.windows(2).find(|w| w[0] == "--config").map(|w| w[1].clone());
+    let cfg_path = explicit_cfg.as_deref().unwrap_or("/etc/rogd/config.toml");
 
-    let cfg = Arc::new(Config::load(cfg_path).unwrap_or_else(|e| {
+    // An explicit --config must exist; only the default path may be missing (then: defaults, logged).
+    let loaded = match &explicit_cfg {
+        Some(_) => Config::load_required(cfg_path),
+        None => Config::load_opt(cfg_path).map(|c| {
+            c.unwrap_or_else(|| {
+                eprintln!("[rogd] {cfg_path} no existe: se usan los valores por defecto");
+                Config::default()
+            })
+        }),
+    };
+    let cfg = Arc::new(loaded.unwrap_or_else(|e| {
         eprintln!("[rogd] Error fatal en la configuración {cfg_path}: {e}");
         std::process::exit(1);
     }));

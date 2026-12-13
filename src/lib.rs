@@ -1,7 +1,10 @@
 pub mod caps;
 pub mod config;
+pub mod doctor;
 pub mod hid;
 pub mod input;
+pub mod migrate;
+pub mod procs;
 pub mod protocol;
 pub mod sysfs;
 pub mod tui;

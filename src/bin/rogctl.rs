@@ -5,7 +5,10 @@ use std::thread;
 use rog_g614::hid::aura::{probe_lamparray, probe_lamparray_leds};
 use rog_g614::hid::raw::discover_asus_hid;
 use rog_g614::input::evdev::{discover_asus_inputs, read_event, EV_KEY};
-use rog_g614::protocol::{client, format_status, Command};
+use rog_g614::config::Config;
+use rog_g614::protocol::{client, format_status, Command, DEFAULT_SOCKET};
+use rog_g614::sysfs::sys_path;
+use rog_g614::{doctor, migrate};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,6 +32,24 @@ fn main() {
         // Solo lectura de sysfs: no necesita daemon ni root.
         "caps" => {
             print!("{}", rog_g614::caps::Capabilities::detect().to_text());
+            return;
+        }
+        "doctor" => {
+            let cfg = config_arg(&args[1..]);
+            let socket = Config::load(sys_path(&cfg)).map_or_else(|_| DEFAULT_SOCKET.to_string(), |c| c.socket_path);
+            let (text, code) = doctor::report(&doctor::run(&socket));
+            print!("{text}");
+            std::process::exit(code);
+        }
+        "migrate-asusctl" => {
+            let write = args[1..].iter().any(|a| a == "--write");
+            match migrate::run(&config_arg(&args[1..]), write) {
+                Ok(rep) => print!("{rep}"),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+            }
             return;
         }
         "probe" => {
@@ -74,6 +95,11 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// Valor de `--config <ruta>` o la ruta por defecto del daemon.
+fn config_arg(args: &[String]) -> String {
+    args.windows(2).find(|w| w[0] == "--config").map_or_else(|| migrate::DEFAULT_CONFIG.to_string(), |w| w[1].clone())
 }
 
 fn run_probe() {
@@ -179,6 +205,9 @@ fn print_help() {
 USO:
   rogctl status                              Muestra estado completo (fans, temps, PPT/TGP, batería, HID)
   rogctl caps                                Lista qué controla este equipo (perfiles, ventiladores, Aura…)
+  rogctl doctor [--config <ruta>]            Diagnóstico local (kernel, asus-armoury, uinput, asusd, socket); sale 1 si hay FALLO
+  rogctl migrate-asusctl [--write] [--config <ruta>]
+                                             Propone tu config desde /etc/asusd/*.ron y muestra el diff (--write guarda con .bak)
   rogctl probe                               Inspecciona interfaces HID (Aura + LampArray) y nodos evdev
   rogctl keys-debug                          Captura en vivo keycodes de M4, M5, ROG y Copilot (requiere sudo)
 

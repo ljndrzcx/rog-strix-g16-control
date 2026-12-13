@@ -20,6 +20,7 @@ use rog_g614::input::evdev::{
     discover_asus_inputs, grab_device, read_event, VirtualKeyboard, EV_KEY, EV_SYN, SYN_REPORT,
 };
 use rog_g614::input::mapper::CopilotMapper;
+use rog_g614::procs::scan_comms;
 use rog_g614::protocol::{Command, PersistSlot};
 use rog_g614::sysfs::{battery, fans, profile, sys_path};
 
@@ -91,6 +92,14 @@ fn main() {
         eprintln!("[rog-g614d] Error fatal en la configuración {cfg_path}: {e}");
         std::process::exit(1);
     }));
+    let (fatal, warn) = rival_check(&scan_comms());
+    if let Some(msg) = warn {
+        eprintln!("[rog-g614d] Aviso: {msg}");
+    }
+    if let Some(msg) = fatal {
+        eprintln!("[rog-g614d] Error fatal: {msg}");
+        std::process::exit(1);
+    }
     eprintln!("[rog-g614d] Iniciando daemon (config: {cfg_path})");
 
     let persisted = Arc::new(Mutex::new(PersistedState::load(Path::new(&cfg.state_path))));
@@ -322,6 +331,17 @@ fn apply_power_profile(
     }
 }
 
+/// Daemons rivales entre los `comm` vivos: (error fatal si corre `asusd`, aviso si corre `supergfxd`).
+fn rival_check(comms: &HashSet<String>) -> (Option<String>, Option<String>) {
+    let fatal = comms.contains("asusd").then(|| {
+        "asusd está activo: detenlo con `systemctl disable --now asusd` o usa `rogctl migrate-asusctl`".to_string()
+    });
+    let warn = comms
+        .contains("supergfxd")
+        .then(|| "supergfxd está activo y puede chocar con el cambio de MUX/GPU; considera `systemctl disable --now supergfxd`".to_string());
+    (fatal, warn)
+}
+
 /// Valor de `active_rule` cuando ninguna regla gana.
 const NO_RULE: usize = usize::MAX;
 
@@ -333,19 +353,6 @@ fn rules_report(cfg: &Config, active: usize) -> String {
         out.push_str(&format!("\n{}: {} -> {}", r.name, r.conditions(), actions.join("; ")));
     }
     out
-}
-
-/// Nombres `comm` de los procesos vivos (escaneo de `/proc/<pid>/comm`).
-fn scan_comms() -> HashSet<String> {
-    let Ok(dir) = fs::read_dir(sys_path("/proc")) else {
-        return HashSet::new();
-    };
-    dir.flatten()
-        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        // Un proceso que muere durante el escaneo simplemente no cuenta.
-        .filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
-        .map(|c| c.trim_end_matches('\n').to_string())
-        .collect()
 }
 
 /// Estado de las reglas automáticas: la activa y el pestillo de histéresis de cada una.
@@ -680,6 +687,16 @@ mod tests {
                 f.next() == Some("Z") && f.next() == Some(me.as_str())
             })
             .count()
+    }
+
+    #[test]
+    fn rivals_asusd_is_fatal_supergfxd_only_warns() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        assert_eq!(rival_check(&set(&["bash"])), (None, None));
+        let (f, w) = rival_check(&set(&["asusd", "supergfxd"]));
+        assert!(f.unwrap().contains("systemctl disable --now asusd") && w.is_some());
+        let (f, w) = rival_check(&set(&["supergfxd"]));
+        assert!(f.is_none() && w.is_some());
     }
 
     #[test]

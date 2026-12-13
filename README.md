@@ -1,27 +1,26 @@
 # rog-strix-g16-control
 
-Daemon, CLI y TUI en Rust para controlar un ASUS ROG Strix G16 (`G614PR`) en Linux. Lo escribí como reemplazo de `asusd`/`asusctl` para mi propio equipo con NixOS.
+Daemon, CLI y TUI en Rust para controlar un **ASUS ROG Strix G16 (`G614PR`)** en Linux sin depender de `asusd` ni `asusctl`. Gestiona perfiles de energía, límites de potencia y carga, curvas de ventilador, MUX de GPU, iluminación Aura/LampArray por `hidraw` y remapeo de teclas dedicadas.
 
 ![rog-tui: pestaña Aura y 8 LEDs](docs/img/rog-aura.png)
 
-## Qué incluye
+## Componentes
 
-- **`rog-g614d`**: daemon que corre como root. Maneja perfiles de energía (cambia solo al conectar o desconectar el cargador), límite de carga, ventiladores, límites de potencia, Aura RGB, los 8 LEDs del teclado y la barra de luz, y las teclas M4, M5 y Copilot.
-- **`rogctl`**: CLI que habla con el daemon por `/run/rog-g614d.sock`.
-- **`rog-tui`**: interfaz de terminal (`ratatui`) con telemetría, control RGB, potencia/GPU y curvas de ventilador.
+- **`rog-g614d`**: daemon privilegiado que escucha en `/run/rog-g614d.sock` (permisos `0660`, grupo `wheel` por defecto). Cambia de perfil automáticamente al conectar o desconectar el cargador, mantiene el límite de carga, aplica curvas de ventilador y límites de potencia (`PPT`/`TGP`), controla los 8 LEDs físicos (teclado + barra de luz) y remapea las teclas **M4**, **M5**, **ROG** y **Copilot** mediante `evdev`/`uinput`.
+- **`rogctl`**: cliente de línea de comandos. Habla con el daemon por socket Unix y, si no está activo, puede ejecutarse de forma directa con `sudo` (además de incluir diagnósticos `probe` y `keys-debug`).
+- **`rog-tui`**: interfaz en terminal construida con `ratatui` (estilo Neo-Win98 adaptable al tema claro/oscuro de Plasma 6) para telemetría en vivo, control RGB, potencia/GPU y curvas de ventilador.
 
 ![rog-tui: curva de ventilador](docs/img/rog-fans.png)
 
-## Requisitos y limitaciones
+## Requisitos y alcance
 
-- Probado solo en un `G614PR`. Otros modelos ROG pueden usar códigos HID distintos.
-- No puede convivir con `asusd`: hay que detenerlo antes de iniciar el daemon.
-- Necesita el módulo `uinput` para remapear teclas.
-- El socket tiene permisos `0660` y solo pueden usarlo root y el grupo configurado (por defecto `wheel`).
+- **Hardware:** diseñado y probado únicamente en un **ASUS ROG Strix G16 `G614PR`**. Otros modelos ROG pueden exponer códigos HID o nodos `sysfs` distintos.
+- **Conflicto con `asusd`:** ambos disputan las mismas interfaces de hardware; detén o deshabilita `asusd` antes de iniciar `rog-g614d`.
+- **Kernel:** requiere el módulo `uinput` para inyectar eventos de teclas remapeadas.
 
-## Uso
+## Instalación y uso
 
-### Con NixOS (flake)
+### En NixOS (flake)
 
 ```nix
 # flake.nix
@@ -29,6 +28,7 @@ inputs.rog-g614.url = "github:shwk1/rog-strix-g16-control";
 
 # configuration.nix
 imports = [ inputs.rog-g614.nixosModules.default ];
+
 services.rog-g614 = {
   enable = true;
   acProfile = "balanced";
@@ -37,20 +37,37 @@ services.rog-g614 = {
 };
 ```
 
-### Manual
+### Compilación manual
 
 ```bash
 cargo build --release
 sudo systemctl stop asusd
 sudo modprobe uinput
 sudo ./target/release/rog-g614d --config ./config.example.toml
+```
 
-# en otra terminal, sin sudo
+En otra terminal (sin `sudo`, perteneciendo al grupo configurado en el socket):
+
+```bash
 ./target/release/rog-tui
 ./target/release/rogctl status
 ```
 
-La configuración de ejemplo está en [`config.example.toml`](config.example.toml).
+La configuración de referencia está en [`config.example.toml`](config.example.toml).
+
+### Comandos frecuentes de `rogctl`
+
+```bash
+rogctl status                                  # telemetría, perfil, batería e interfaces HID
+rogctl profile set balanced                    # quiet | balanced | performance | next
+rogctl battery limit 80                        # límite de carga (40–100 %)
+rogctl fan auto                                # devuelve el control al EC
+rogctl aura color FF5500 static med all        # color sólido vía HID Aura
+rogctl aura leds 0:FF0000,1:00FF00             # control individual por LED (LampArray)
+sudo rogctl probe                              # inspecciona interfaces HID y nodos evdev
+```
+
+Ejecuta `rogctl --help` para ver el listado completo (`power`, `mux`, `fan set`, `keys-debug`, `restore`).
 
 ## Atajos de `rog-tui`
 
@@ -65,6 +82,15 @@ La configuración de ejemplo está en [`config.example.toml`](config.example.tom
 | `f` | Cambiar de ventilador |
 | `r` | Volver al control automático del EC |
 | `q` | Salir |
+
+## Documentación técnica
+
+- [`GLOSSARY.md`](GLOSSARY.md): terminología de hardware, HID y dominio del proyecto.
+- [`docs/adr/`](docs/adr/): decisiones de arquitectura (por qué un daemon exclusivo para `G614PR`, uso directo de `hidraw`, protocolo de texto sobre socket Unix y persistencia de estado).
+
+## Ecosistema relacionado
+
+Forma parte de mi entorno de trabajo en NixOS junto a [`nixos-config`](https://github.com/shwk1/nixos-config) y [`Helm`](https://github.com/shwk1/Helm), que consume directamente `rog-g614d` para exponer el control del equipo desde la terminal.
 
 ---
 

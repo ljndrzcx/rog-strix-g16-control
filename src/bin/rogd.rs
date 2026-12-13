@@ -69,6 +69,17 @@ struct PersistedState {
     fans_auto: bool,
 }
 
+/// Un solo escritor de hardware a la vez. Lo comparten el socket, el sondeo (cargador, reglas, restore)
+/// y los hilos de teclas M4/M5: un cambio de Aura son 3-4 reportes HID y `cycle_profile` lee y luego
+/// escribe, así que dos hilos a la vez mezclaban secuencias o perdían un cambio. Se toma en los puntos
+/// de entrada (nunca anidado) y no se sostiene mientras se espera otro candado del daemon.
+static HW: Mutex<()> = Mutex::new(());
+
+fn hw_lock() -> std::sync::MutexGuard<'static, ()> {
+    // Un pánico con el candado tomado no deja datos rotos (protege `()`): se sigue.
+    HW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Reactiva las curvas propias tras un cambio de perfil o cargador, salvo que la usuaria eligiera `fan auto`.
 fn reenable_curves(persisted: &Mutex<PersistedState>) {
     if !persisted.lock().map(|g| g.fans_auto).unwrap_or(false) {
@@ -291,6 +302,7 @@ fn restore_hardware_state(
     persisted: &Mutex<PersistedState>,
     kbd_brightness: &AtomicU8,
 ) {
+    let _hw = hw_lock();
     let state = persisted.lock().map(|g| g.clone()).unwrap_or_default();
 
     // El límite que el usuario puso con el daemon en marcha gana al de la config.
@@ -364,6 +376,7 @@ fn apply_power_profile(
     last_profile: &Mutex<Option<profile::PlatformProfile>>,
     persisted: &Mutex<PersistedState>,
 ) {
+    let _hw = hw_lock();
     let target = match ac_online {
         Some(true) => cfg.ac_profile,
         Some(false) => cfg.bat_profile,
@@ -499,6 +512,7 @@ impl RuleEngine {
 /// Ejecuta las acciones de una regla; un fallo se registra y no corta las demás. No se persisten:
 /// al desactivarse, `restore_hardware_state` devuelve el RGB guardado por la usuaria.
 fn apply_rule(rule: &Rule, last_profile: &Mutex<Option<profile::PlatformProfile>>) {
+    let _hw = hw_lock();
     for cmd in &rule.actions {
         if let Err(e) = cmd.execute() {
             eprintln!("[rogd] Aviso: regla '{}': falló '{cmd}': {e}", rule.name);
@@ -567,6 +581,7 @@ fn run_action(
     last_profile: &Mutex<Option<profile::PlatformProfile>>,
     persisted: &Mutex<PersistedState>,
 ) {
+    let _hw = hw_lock();
     match action {
         "cycle_profile" => {
             let before = last_profile.lock().ok().and_then(|g| *g);
@@ -705,7 +720,11 @@ fn handle_client(
         return;
     }
 
-    let reply = match cmd.execute() {
+    let result = {
+        let _hw = hw_lock();
+        cmd.execute()
+    };
+    let reply = match result {
         Ok(out) => {
             if matches!(cmd, Command::ProfileGet | Command::ProfileNext | Command::ProfileSet(_)) {
                 if let Ok(mut guard) = last_profile.lock() {

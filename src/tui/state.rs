@@ -187,11 +187,11 @@ impl AppState {
         let presets = load_presets(&presets_path);
 
         let mut sliders = vec![
-            PowerSlider { attr: "ppt_pl1_spl", label: "CPU PL1 (SPL)", unit: "W", value: 120, min: 30, max: 120, step: 5 },
-            PowerSlider { attr: "ppt_pl2_sppt", label: "CPU PL2 (SPPT)", unit: "W", value: 140, min: 65, max: 145, step: 5 },
-            PowerSlider { attr: "nv_tgp", label: "GPU TGP", unit: "W", value: 115, min: 65, max: 115, step: 5 },
-            PowerSlider { attr: "nv_dynamic_boost", label: "Dynamic Boost", unit: "W", value: 25, min: 5, max: 25, step: 1 },
-            PowerSlider { attr: "nv_temp_target", label: "GPU Temp Target", unit: "°C", value: 87, min: 75, max: 87, step: 1 },
+            PowerSlider { attr: "ppt_pl1_spl", label: "CPU sostenido", unit: "W", value: 120, min: 30, max: 120, step: 5 },
+            PowerSlider { attr: "ppt_pl2_sppt", label: "CPU pico", unit: "W", value: 140, min: 65, max: 145, step: 5 },
+            PowerSlider { attr: "nv_tgp", label: "GPU potencia", unit: "W", value: 115, min: 65, max: 115, step: 5 },
+            PowerSlider { attr: "nv_dynamic_boost", label: "GPU boost", unit: "W", value: 25, min: 5, max: 25, step: 1 },
+            PowerSlider { attr: "nv_temp_target", label: "GPU temp máx", unit: "°C", value: 87, min: 75, max: 87, step: 1 },
         ];
         for s in &mut sliders {
             if let Ok(a) = armoury::read_attr(s.attr) {
@@ -222,7 +222,7 @@ impl AppState {
             monitor: Monitor::default(),
             active_rule: None,
             tab: ActiveTab::Aura,
-            status_msg: "Listo. Usa Tab para cambiar pestaña, 1/2/3 para perfil, q para salir.".into(),
+            status_msg: "Listo.".into(),
             status_is_err: false,
             should_quit: false,
             aura_row: 0,

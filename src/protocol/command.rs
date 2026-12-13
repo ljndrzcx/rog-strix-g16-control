@@ -207,7 +207,10 @@ impl Command {
     pub fn persist_slot(&self) -> Option<PersistSlot> {
         match self {
             Self::AuraBrightness(_) => Some(PersistSlot::Brightness),
-            Self::AuraColor { .. } | Self::AuraLampArray { .. } | Self::AuraLeds(_) => Some(PersistSlot::Aura),
+            // `autonomous` también ocupa el hueco Aura: si no, el siguiente restore repinta el último color.
+            Self::AuraColor { .. } | Self::AuraLampArray { .. } | Self::AuraLeds(_) | Self::AuraAutonomous(_) => {
+                Some(PersistSlot::Aura)
+            }
             Self::BatteryLimit(_) => Some(PersistSlot::ChargeLimit),
             _ => None,
         }
@@ -484,10 +487,10 @@ mod tests {
         let slot = |line: &str| Command::parse(line).unwrap().persist_slot();
         assert_eq!(slot("aura brightness 2"), Some(PersistSlot::Brightness));
         assert_eq!(slot("battery limit 60"), Some(PersistSlot::ChargeLimit));
-        for line in ["aura color ff0000", "aura lamparray ff0000", "aura leds 0:ff0000"] {
+        for line in ["aura color ff0000", "aura lamparray ff0000", "aura leds 0:ff0000", "aura autonomous on", "aura autonomous off"] {
             assert_eq!(slot(line), Some(PersistSlot::Aura), "{line}");
         }
-        for line in ["aura autonomous on", "profile set quiet", "fan auto", "status", "restore"] {
+        for line in ["profile set quiet", "fan auto", "status", "restore"] {
             assert_eq!(slot(line), None, "{line}");
         }
     }

@@ -39,7 +39,7 @@ The `hid` module talks to the internal ASUS ROG/TUF keyboard over Linux `hidraw`
 - `aura::set_kbd_brightness(level)` sets keyboard brightness through Report `0x5a` [src/hid/aura.rs:set_kbd_brightness].
 - `aura::set_aura_effect(zone, mode, c1, c2, speed)` applies an Aura effect through Report `0x5d` [src/hid/aura.rs:set_aura_effect].
 - `aura::set_lamparray_solid(color, intensity)` paints every LED one color through Report `0x05` and returns the LED count [src/hid/aura.rs:set_lamparray_solid].
-- `aura::set_lamparray_multi(entries)` paints up to 8 LEDs with independent colors through Report `0x04` and returns the number applied [src/hid/aura.rs:set_lamparray_multi].
+- `aura::set_lamparray_multi(entries)` paints any number of LEDs with independent colors through Report `0x04`, sent in blocks of 8 with `UpdateComplete` only on the last, and returns the number applied [src/hid/aura.rs:set_lamparray_multi].
 
 ## Invariants
 - Device filter: only vendor `0x0b05` with a PID in `NKEY_PIDS` is accepted. External peripherals are excluded on purpose so they are not touched or captured [src/hid/raw.rs:NKEY_PIDS] [src/hid/raw.rs:is_nkey]. Vendor and product are parsed from the sysfs directory name `BUS:VVVV:PPPP.N`, split on `.` and `:` [src/hid/raw.rs:discover_asus_hid].
@@ -65,7 +65,7 @@ The `hid` module talks to the internal ASUS ROG/TUF keyboard over Linux `hidraw`
 - LampArray control report: `[0x06, 0x01]` means autonomous (firmware) control and `[0x06, 0x00]` means host control [src/hid/aura.rs:build_lamparray_control].
 - Host-side LampArray paint operations send `build_lamparray_control(false)` first, then the update report [src/hid/aura.rs:lamparray_multi] [src/hid/aura.rs:lamparray_solid].
 - Range update layout, 10 bytes: `[0]=0x05, [1]=0x01 (UpdateComplete), [2..4]=start_id u16 LE, [4..6]=end_id u16 LE, [6..9]=R,G,B, [9]=intensity`. The layout is taken from descriptor `0003:0B05:19B6.0002` [src/hid/aura.rs:build_lamparray_range_update].
-- Multi update layout, 51 bytes: `[0]=0x04, [1]=lamp_count, [2]=0x01, [3..19]=8 x u16 LE lamp IDs, [19..51]=8 x (R,G,B,intensity)`. At most 8 entries are encoded and extra entries are dropped silently. `lamp_count` is `min(len, 8)` [src/hid/aura.rs:build_lamparray_multi_update]. `set_lamparray_multi` returns `min(len, 8)` [src/hid/aura.rs:lamparray_multi].
+- Multi update layout, 51 bytes: `[0]=0x04, [1]=lamp_count, [2]=flags (0x01=UpdateComplete), [3..19]=8 x u16 LE lamp IDs, [19..51]=8 x (R,G,B,intensity)`. One report encodes at most 8 entries and `lamp_count` is `min(len, 8)` [src/hid/aura.rs:build_lamparray_multi_chunk]. `set_lamparray_multi` sends `ceil(len / 8)` reports, sets `UpdateComplete` only on the last, and returns `len` [src/hid/aura.rs:lamparray_multi].
 - `set_lamparray_multi` rejects an empty slice with `InvalidInput` before opening the device [src/hid/aura.rs:set_lamparray_multi].
 - `lamparray_solid` reads the lamp count first. A count of 0 returns `InvalidData`. Otherwise it paints IDs `0..=lamp_count-1`. The subtraction is evaluated only when the count is above 0 [src/hid/aura.rs:lamparray_solid].
 - `lamparray_info` uses a 23-byte buffer with report ID `0x01`. `lamp_count` is `u16` LE from bytes 1..3 and is 0 if fewer than 3 bytes were returned. `raw_prefix` holds `buf[..min(n, 23)]` [src/hid/aura.rs:lamparray_info].

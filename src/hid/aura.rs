@@ -206,11 +206,17 @@ pub fn build_lamparray_range_update(start_id: u16, end_id: u16, color: Rgb, inte
 /// [0]=0x04, [1]=lamp_count (1..=8), [2]=flags (0x01=UpdateComplete),
 /// [3..19]=8*u16 LE lamp_ids, [19..51]=8*(R,G,B,Intensity).
 pub fn build_lamparray_multi_update(entries: &[(u16, Rgb, u8)]) -> [u8; 51] {
+    build_lamparray_multi_chunk(entries, true)
+}
+
+/// Como `build_lamparray_multi_update`, pero `complete=false` deja `UpdateComplete` apagado: el
+/// firmware espera más bloques antes de mostrar el cambio. Se usan los 8 primeros de `entries`.
+pub fn build_lamparray_multi_chunk(entries: &[(u16, Rgb, u8)], complete: bool) -> [u8; 51] {
     let mut pkt = [0u8; 51];
     let count = entries.len().min(8);
     pkt[0] = 0x04;
     pkt[1] = count as u8;
-    pkt[2] = 0x01; // UpdateComplete
+    pkt[2] = u8::from(complete); // 0x01 = UpdateComplete
     for (i, &(lamp_id, color, intensity)) in entries.iter().take(8).enumerate() {
         let id_bytes = lamp_id.to_le_bytes();
         pkt[3 + i * 2] = id_bytes[0];
@@ -264,7 +270,8 @@ fn lamparray_leds(dev: &dyn FeatureIo, count: u16) -> io::Result<Vec<LampLedInfo
     Ok(out)
 }
 
-/// Aplica colores independientes a hasta 8 LEDs vía `LampMultiUpdateReport` (0x04).
+/// Aplica colores independientes a cualquier número de LEDs vía `LampMultiUpdateReport` (0x04),
+/// en bloques de 8 (lo que admite el reporte) con `UpdateComplete` solo en el último.
 pub fn set_lamparray_multi(entries: &[(u16, Rgb, u8)]) -> io::Result<usize> {
     if entries.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Sin LEDs para actualizar"));
@@ -274,8 +281,11 @@ pub fn set_lamparray_multi(entries: &[(u16, Rgb, u8)]) -> io::Result<usize> {
 
 fn lamparray_multi(dev: &dyn FeatureIo, entries: &[(u16, Rgb, u8)]) -> io::Result<usize> {
     dev.send_feature(&build_lamparray_control(false))?;
-    dev.send_feature(&build_lamparray_multi_update(entries))?;
-    Ok(entries.len().min(8))
+    let chunks = entries.len().div_ceil(8);
+    for (i, chunk) in entries.chunks(8).enumerate() {
+        dev.send_feature(&build_lamparray_multi_chunk(chunk, i + 1 == chunks))?;
+    }
+    Ok(entries.len())
 }
 
 #[derive(Debug, Clone)]
@@ -554,10 +564,15 @@ mod device_tests {
     fn multi_solid_brightness_and_effect_send_sequences() {
         let c = Rgb { r: 9, g: 8, b: 7 };
         let d = dev(&[]);
-        assert_eq!(lamparray_multi(&d, &[(0, c, 255); 10]).unwrap(), 8);
+        // 10 LEDs: dos bloques (8 + 2), UpdateComplete solo en el último; antes se perdían los 2 últimos.
+        assert_eq!(lamparray_multi(&d, &[(0, c, 255); 10]).unwrap(), 10);
         let sent = d.sent.borrow();
+        assert_eq!(sent.len(), 3);
         assert_eq!(sent[0], build_lamparray_control(false));
-        assert_eq!(sent[1], build_lamparray_multi_update(&[(0, c, 255); 8]));
+        assert_eq!(sent[1], build_lamparray_multi_chunk(&[(0, c, 255); 8], false));
+        assert_eq!((sent[1][1], sent[1][2]), (8, 0));
+        assert_eq!(sent[2], build_lamparray_multi_update(&[(0, c, 255); 2]));
+        assert_eq!((sent[2][1], sent[2][2]), (2, 1));
         drop(sent);
         assert_eq!(lamparray_multi(&dev(&[]), &[(0, c, 1); 3]).unwrap(), 3);
         assert!(lamparray_multi(&FakeDev { fail_send_at: Some(1), ..dev(&[]) }, &[(0, c, 1)]).is_err());

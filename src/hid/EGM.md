@@ -10,7 +10,7 @@ The `hid` module talks to the internal ASUS ROG/TUF keyboard over Linux `hidraw`
 - `raw::ASUS_VENDOR` is the vendor ID `0x0b05` [src/hid/raw.rs:ASUS_VENDOR].
 - `raw::NKEY_PIDS` is the allow-list of internal N-KEY/lightbar product IDs: `0x1822, 0x1837, 0x1854, 0x1866, 0x1869, 0x18c6, 0x19b6, 0x1a30` [src/hid/raw.rs:NKEY_PIDS].
 - `raw::is_nkey(vendor, product)` returns true when both hex strings (any case, no `0x`) parse to `ASUS_VENDOR` and a PID in `NKEY_PIDS` [src/hid/raw.rs:is_nkey].
-- `raw::discover_asus_hid()` lists the N-KEY HID interfaces found in sysfs, with role and hidraw path. It returns an empty `Vec` on any read failure [src/hid/raw.rs:discover_asus_hid].
+- `raw::discover_asus_hid()` lists the N-KEY HID interfaces found in sysfs, with role and hidraw path. It returns an empty `Vec` when the HID root cannot be read; a read failure on one device skips only that device [src/hid/raw.rs:discover_asus_hid].
 - `raw::open_role(role)` opens the first discovered device with that role. It returns `NotFound` if there is none [src/hid/raw.rs:open_role].
 - `raw::HidRawHandle` wraps a read/write `File` on a hidraw node [src/hid/raw.rs:HidRawHandle].
 - `raw::HidRawHandle::open(&PathBuf)` opens the node read+write [src/hid/raw.rs:HidRawHandle::open].
@@ -19,8 +19,8 @@ The `hid` module talks to the internal ASUS ROG/TUF keyboard over Linux `hidraw`
 - `impl FeatureIo for HidRawHandle` implements both methods with `HIDIOCSFEATURE` and `HIDIOCGFEATURE` ioctls [src/hid/raw.rs:FeatureIo for HidRawHandle].
 - `aura::REPORT_LEN` is the fixed Aura packet length, 64 [src/hid/aura.rs:REPORT_LEN].
 - `aura::AuraMode` has the values `Static=0x00, Breathe=0x01, RainbowCycle=0x02, RainbowWave=0x03, Pulse=0x0a`. `from_str` parses case-insensitive aliases (`cycle|rainbow-cycle|rainbow`, `wave|rainbow-wave`). `as_str` gives the canonical name [src/hid/aura.rs:AuraMode].
-- `aura::AuraSpeed` has the values `Low=0xe1, Med=0xeb, High=0xf5`. `from_str` accepts the aliases `slow`, `medium`, `normal` and `fast` [src/hid/aura.rs:AuraSpeed].
-- `aura::AuraZone` has the values `All=0x00, Key1..Key4=0x01..0x04, Lightbar=0x05`. `from_str` accepts `1`..`4` and `bar` as aliases [src/hid/aura.rs:AuraZone].
+- `aura::AuraSpeed` has the values `Low=0xe1, Med=0xeb, High=0xf5`. `from_str` accepts the aliases `slow`, `medium`, `normal` and `fast`. `as_str` gives the canonical name (`low`, `med`, `high`) [src/hid/aura.rs:AuraSpeed].
+- `aura::AuraZone` has the values `All=0x00, Key1..Key4=0x01..0x04, Lightbar=0x05`. `from_str` accepts `1`..`4` and `bar` as aliases. `as_str` gives the canonical name [src/hid/aura.rs:AuraZone].
 - `aura::Rgb { r, g, b }` is a color. `Rgb::from_hex` parses `RRGGBB` with an optional leading `#`. `Display` prints lowercase `rrggbb` [src/hid/aura.rs:Rgb] [src/hid/aura.rs:from_hex].
 - Packet builders, each returning a fixed-size array [src/hid/aura.rs:build_init_5a_packet] [src/hid/aura.rs:build_brightness_packet] [src/hid/aura.rs:build_aura_mode_packet] [src/hid/aura.rs:build_aura_set_packet] [src/hid/aura.rs:build_aura_apply_packet] [src/hid/aura.rs:build_lamparray_control] [src/hid/aura.rs:build_lamparray_range_update] [src/hid/aura.rs:build_lamparray_multi_update]:
   - `build_init_5a_packet`: 64 bytes, the ASCII handshake `ZASUS Tech.Inc.` followed by zeros.
@@ -79,7 +79,7 @@ The `hid` module talks to the internal ASUS ROG/TUF keyboard over Linux `hidraw`
 
 ## Side Effects
 - Reads `/sys/bus/hid/devices` and each device's `report_descriptor`, and lists its `hidraw` subdirectory. Paths go through `crate::sysfs::sys_path`, so they can be relocated [src/hid/raw.rs:discover_asus_hid].
-- Opens `/dev/hidrawN` read and write [src/hid/raw.rs:HidRawHandle::open]. Every public `aura` function discovers and opens its device again on each call. No handle or device list is cached [src/hid/aura.rs:set_aura_effect] [src/hid/aura.rs:probe_lamparray].
+- Opens `/dev/hidrawN` read and write [src/hid/raw.rs:HidRawHandle::open]. Every public `aura` function that talks to the device discovers and opens it again on each call; the `build_*` functions, `Rgb::from_hex` and `set_lamparray_multi` with an empty slice open nothing. `hidraw_path` is built under `sys_path("/dev")`, so it is relocated under a fake root [src/hid/raw.rs:discover_asus_hid]. No handle or device list is cached [src/hid/aura.rs:set_aura_effect] [src/hid/aura.rs:probe_lamparray].
 - Issues `ioctl` with `HIDIOCSFEATURE` and `HIDIOCGFEATURE` through a direct `extern "C"` declaration, inside `unsafe` blocks [src/hid/raw.rs:FeatureIo for HidRawHandle] [src/hid/raw.rs:ioctl]. The code adds no `libc` dependency; `Cargo.toml` lists only `crossterm`, `ratatui`, `serde` and `serde_json`.
 - Writes raw bytes to the hidraw node with `write_all` [src/hid/raw.rs:write_output].
 - Changes device state. The brightness, effect and LampArray paint functions change the keyboard's lighting. Calling `set_lamparray_autonomous(false)` or any paint function leaves the device in host-controlled LampArray mode until `set_lamparray_autonomous(true)` is sent [src/hid/aura.rs:set_lamparray_multi] [src/hid/aura.rs:set_lamparray_solid] [src/hid/aura.rs:set_lamparray_autonomous].

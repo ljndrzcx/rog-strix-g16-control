@@ -26,6 +26,11 @@ fn main() {
             print!("{}", format_status());
             return;
         }
+        // Solo lectura de sysfs: no necesita daemon ni root.
+        "caps" => {
+            print!("{}", rog_g614::caps::Capabilities::detect().to_text());
+            return;
+        }
         "probe" => {
             run_probe();
             return;
@@ -72,7 +77,7 @@ fn main() {
 }
 
 fn run_probe() {
-    println!("=== Diagnóstico HID 0b05:19b6 ===");
+    println!("=== Diagnóstico HID ASUS N-KEY ===");
     let hids = discover_asus_hid();
     for h in &hids {
         println!(
@@ -169,16 +174,17 @@ fn run_keys_debug() {
 
 fn print_help() {
     println!(
-        "rogctl — Controlador propio para ASUS ROG Strix G16 (G614PR)
+        "rogctl — Control de portátiles ASUS ROG/TUF (referencia: ROG Strix G16 G614PR)
 
 USO:
   rogctl status                              Muestra estado completo (fans, temps, PPT/TGP, batería, HID)
+  rogctl caps                                Lista qué controla este equipo (perfiles, ventiladores, Aura…)
   rogctl probe                               Inspecciona interfaces HID (Aura + LampArray) y nodos evdev
   rogctl keys-debug                          Captura en vivo keycodes de M4, M5, ROG y Copilot (requiere sudo)
 
   rogctl profile [get|next|set <quiet|balanced|performance>]
   rogctl battery limit <40..100>
-  rogctl power set <atributo> <valor>        (ppt_pl1_spl, ppt_pl2_sppt, ppt_pl3_fppt, nv_tgp, nv_dynamic_boost, nv_temp_target, panel_overdrive, boot_sound)
+  rogctl power set <atributo> <valor>        Atributos de asus-armoury que liste `rogctl caps` (ppt_pl1_spl, nv_tgp…)
   rogctl mux [status|set <dedicated|hybrid>]
   rogctl fan auto
   rogctl fan set <cpu|gpu|mid> <t1:p1,...,t8:p8>

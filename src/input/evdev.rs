@@ -65,7 +65,7 @@ pub struct InputDeviceInfo {
     pub is_keyboard: bool,
 }
 
-/// Descubre los nodos `/dev/input/event*` pertenecientes a ASUS N-KEY (`0b05:19b6`) o `Asus WMI hotkeys`.
+/// Descubre los nodos `/dev/input/event*` pertenecientes a un N-KEY ASUS (`hid::raw::NKEY_PIDS`) o `Asus WMI hotkeys`.
 pub fn discover_asus_inputs() -> Vec<InputDeviceInfo> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(sys_path("/sys/class/input")) else {
@@ -87,7 +87,7 @@ pub fn discover_asus_inputs() -> Vec<InputDeviceInfo> {
             .map(|s| s.trim().to_ascii_lowercase())
             .unwrap_or_default();
 
-        let is_asus_nkey = vendor == "0b05" && product == "19b6";
+        let is_asus_nkey = crate::hid::raw::is_nkey(&vendor, &product);
         let is_asus_wmi = name.contains("Asus WMI hotkeys");
         if !is_asus_nkey && !is_asus_wmi {
             continue;
@@ -226,15 +226,16 @@ mod tests {
         input(&r, "event5", "Asus Keyboard", "0b05", "19b6", None);
         input(&r, "event4", "Asus WMI hotkeys", "0000", "0000", Some("1\n"));
         input(&r, "event9", "Logitech", "046d", "19b6", Some("1\n"));
-        input(&r, "event8", "Other", "0b05", "1866", Some("1\n"));
+        input(&r, "event8", "ROG mouse", "0b05", "1a9a", Some("1\n"));
+        input(&r, "event6", "Asus Keyboard", "0b05", "1a30", None);
         input(&r, "input7", "Asus Keyboard", "0b05", "19b6", Some("1\n"));
         let d = discover_asus_inputs();
         let paths: Vec<_> = d.iter().map(|x| x.event_path.clone()).collect();
-        let want: Vec<_> = ["event3", "event4", "event5", "event7"].iter().map(|e| r.path(&format!("/dev/input/{e}"))).collect();
+        let want: Vec<_> = ["event3", "event4", "event5", "event6", "event7"].iter().map(|e| r.path(&format!("/dev/input/{e}"))).collect();
         assert_eq!(paths, want);
         let kbd: Vec<bool> = d.iter().map(|x| x.is_keyboard).collect();
-        assert_eq!(kbd, [false, false, false, true]);
-        assert_eq!((d[3].vendor.as_str(), d[3].product.as_str(), d[3].name.as_str()), ("0b05", "19b6", "Asus Keyboard"));
+        assert_eq!(kbd, [false, false, false, false, true]);
+        assert_eq!((d[4].vendor.as_str(), d[4].product.as_str(), d[4].name.as_str()), ("0b05", "19b6", "Asus Keyboard"));
     }
 
     #[test]

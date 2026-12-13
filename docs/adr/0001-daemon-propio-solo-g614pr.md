@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded by 0005
 ---
 
 # Daemon propio solo para el G614PR, en lugar de asusd/asusctl

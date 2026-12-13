@@ -101,26 +101,18 @@ pub fn pending_reboot() -> bool {
         .unwrap_or(false)
 }
 
-/// Lista estándar de atributos de interés en el G614PR.
-pub const KNOWN_ATTRS: &[&str] = &[
-    "ppt_pl1_spl",
-    "ppt_pl2_sppt",
-    "ppt_pl3_fppt",
-    "nv_tgp",
-    "nv_dynamic_boost",
-    "nv_temp_target",
-    "gpu_mux_mode",
-    "dgpu_disable",
-    "panel_overdrive",
-    "boot_sound",
-    "screen_auto_brightness",
-    "charge_mode",
-];
-
-pub fn read_all_known() -> Vec<ArmouryAttr> {
-    KNOWN_ATTRS
+/// Todos los atributos enteros que este equipo expone en `asus-armoury`, por nombre.
+/// Se listan del kernel en vez de asumir una lista: cada modelo trae los suyos.
+pub fn read_all() -> Vec<ArmouryAttr> {
+    let root = sys_path(ARMOURY_ROOT);
+    let mut names: Vec<String> = std::fs::read_dir(&root)
+        .map(|it| it.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
         .iter()
-        .filter_map(|name| read_attr(name).ok())
+        .filter(|n| *n != "pending_reboot")
+        .filter_map(|n| read_attr_from(&root, n).ok())
         .collect()
 }
 
@@ -223,7 +215,7 @@ mod fs_tests {
     }
 
     #[test]
-    fn pending_reboot_and_known_attrs() {
+    fn pending_reboot_and_listed_attrs() {
         let r = FakeRoot::new();
         assert!(!pending_reboot());
         r.write(&format!("{ARMOURY_ROOT}/pending_reboot"), "0\n");
@@ -232,7 +224,9 @@ mod fs_tests {
         assert!(pending_reboot());
         attr(&r, "nv_tgp", &[("current_value", "100\n")]);
         attr(&r, "ppt_pl1_spl", &[("current_value", "80\n")]);
-        let names: Vec<_> = read_all_known().into_iter().map(|a| a.name).collect();
-        assert_eq!(names, ["ppt_pl1_spl", "nv_tgp"]);
+        attr(&r, "bad..name", &[("current_value", "1\n")]);
+        attr(&r, "texto", &[("current_value", "abc\n")]);
+        let names: Vec<_> = read_all().into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["nv_tgp", "ppt_pl1_spl"]);
     }
 }

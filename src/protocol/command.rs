@@ -8,7 +8,7 @@ use crate::sysfs::fans::{FanChannel, FanCurve};
 use crate::sysfs::profile::PlatformProfile;
 use crate::sysfs::{armoury, battery, fans, profile};
 
-const USO_POWER_SET: &str = "Uso: power set <ppt_pl1_spl|ppt_pl2_sppt|ppt_pl3_fppt|nv_tgp|nv_dynamic_boost|nv_temp_target|panel_overdrive|boot_sound> <valor>";
+const USO_POWER_SET: &str = "Uso: power set <atributo de asus-armoury, ver `rogctl caps`> <valor>";
 const USO_FAN: &str = "Uso: fan auto | fan set <cpu|gpu|mid> <t1:p1,...,t8:p8>";
 const USO_AURA: &str = "Uso: aura brightness <0..3> | aura color <RRGGBB> [modo] [vel] [zona] | aura lamparray <RRGGBB> | aura leds <id:RRGGBB,...> | aura autonomous <on|off>";
 
@@ -39,6 +39,8 @@ pub enum PersistSlot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Status,
+    /// Qué expone este equipo (ver `caps::Capabilities`).
+    Caps,
     /// Solo lo atiende el daemon: reaplica el estado guardado.
     Restore,
     ProfileGet,
@@ -75,6 +77,7 @@ impl Command {
         let head = t.next().ok_or("Comando vacío")?;
         Ok(match head {
             "status" => Self::Status,
+            "caps" => Self::Caps,
             "restore" => Self::Restore,
             "profile" => match t.next() {
                 None | Some("get") => Self::ProfileGet,
@@ -200,9 +203,14 @@ impl Command {
 
     /// Aplica el comando al hardware (lo comparten el daemon y el modo directo de `rogctl`).
     pub fn execute(&self) -> Result<String, String> {
-        let e = |err: std::io::Error| err.to_string();
+        // Un nodo ausente en sysfs/hidraw casi siempre es hardware que este modelo no tiene.
+        let e = |err: std::io::Error| match err.kind() {
+            std::io::ErrorKind::NotFound => format!("no soportado en este equipo ({err})"),
+            _ => err.to_string(),
+        };
         match self {
             Self::Status => Ok(super::format_status()),
+            Self::Caps => Ok(crate::caps::Capabilities::detect().to_text()),
             Self::Restore => Err("restore requiere el daemon rog-g614d".into()),
             Self::ProfileGet => profile::read_profile().map(|p| p.as_str().to_string()).map_err(e),
             Self::ProfileNext => {
@@ -237,7 +245,7 @@ impl Command {
             }
             Self::FanAuto => {
                 fans::reset_fans_auto().map_err(e)?;
-                Ok("Curvas de los 3 ventiladores restauradas a automático (EC)".into())
+                Ok("Ventiladores devueltos al control automático del EC".into())
             }
             Self::FanSet(curve) => {
                 fans::write_fan_curve(curve).map_err(e)?;
@@ -280,6 +288,7 @@ impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Status => f.write_str("status"),
+            Self::Caps => f.write_str("caps"),
             Self::Restore => f.write_str("restore"),
             Self::ProfileGet => f.write_str("profile get"),
             Self::ProfileNext => f.write_str("profile next"),
@@ -327,6 +336,7 @@ mod tests {
         let spec = "30:0,45:1,55:10,65:25,75:45,82:65,88:99,93:100";
         for line in [
             "status",
+            "caps",
             "restore",
             "profile get",
             "profile next",
@@ -448,7 +458,7 @@ mod tests {
         assert_eq!(r.read(&format!("{ARM}/ppt_pl1_spl/current_value")), "100\n");
         assert!(run("power set ppt_pl1_spl 500").unwrap_err().contains("mayor que el máximo"));
         assert!(run("power set ../../x 1").unwrap_err().contains("Atributo inválido"));
-        assert!(run("power set").unwrap_err().starts_with("Uso: power set <ppt_pl1_spl"));
+        assert!(run("power set").unwrap_err().starts_with("Uso: power set <atributo"));
         assert_eq!(run("power set ppt_pl1_spl"), Err("Falta el valor numérico".into()));
         assert_eq!(run("power set ppt_pl1_spl x"), Err("Valor entero inválido".into()));
         assert_eq!(run("power"), Err("Uso: power set <atributo> <valor>".into()));
@@ -471,7 +481,7 @@ mod tests {
     fn fan_commands() {
         let r = laptop();
         r.write(&format!("{CURVE}/pwm1_enable"), "1\n");
-        assert_eq!(run("fan auto"), Ok("Curvas de los 3 ventiladores restauradas a automático (EC)".into()));
+        assert_eq!(run("fan auto"), Ok("Ventiladores devueltos al control automático del EC".into()));
         assert_eq!(r.read(&format!("{CURVE}/pwm1_enable")), "2\n");
         let spec = "30:0,45:0,55:10,65:25,75:45,82:65,88:85,93:100";
         assert_eq!(run(&format!("fan set gpu {spec}")), Ok("Curva aplicada a ventilador gpu".into()));

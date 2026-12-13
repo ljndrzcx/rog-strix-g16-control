@@ -14,7 +14,8 @@ Daemon, CLI y TUI en Rust para controlar un ASUS ROG Strix G16 (`G614PR`) en Lin
 
 ## Requisitos y alcance
 
-- Probado solo en un ASUS ROG Strix G16 `G614PR`. Otros modelos ROG pueden exponer códigos HID o nodos `sysfs` distintos.
+- Probado en un ASUS ROG Strix G16 `G614PR`. En otros portátiles ROG/TUF el daemon detecta qué expone el equipo y solo ofrece eso (`rogctl caps`); esos modelos aún no están probados. Ver [ADR 0005](docs/adr/0005-soporte-rog-tuf-por-capacidades.md).
+- Para límites de potencia y MUX hace falta Linux 6.19 o posterior (driver `asus-armoury`).
 - No puede convivir con `asusd`, porque ambos usan las mismas interfaces de hardware: detén o deshabilita `asusd` antes de iniciar `rog-g614d`.
 - Requiere el módulo `uinput` para inyectar eventos de teclas remapeadas.
 
@@ -59,6 +60,7 @@ La configuración de referencia está en [`config.example.toml`](config.example.
 
 ```bash
 rogctl status                                  # telemetría, perfil, batería e interfaces HID
+rogctl caps                                    # qué puede controlar este equipo
 rogctl profile set balanced                    # quiet | balanced | performance | next
 rogctl battery limit 80                        # límite de carga (40–100 %)
 rogctl fan auto                                # devuelve el control al EC

@@ -69,7 +69,7 @@ pub fn read_fan_rpms() -> Vec<FanReading> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for idx in 1..=3 {
+    for idx in 1..=8 {
         let input_path = hwmon.join(format!("fan{idx}_input"));
         if let Ok(rpm_s) = read_trimmed(&input_path) {
             if let Ok(rpm) = rpm_s.parse::<u32>() {
@@ -82,9 +82,9 @@ pub fn read_fan_rpms() -> Vec<FanReading> {
     out
 }
 
-/// Lee la temperatura de CPU (`k10temp` Tctl) si existe.
+/// Lee la temperatura de CPU: `k10temp` (Tctl, AMD) o `coretemp` (Package, Intel).
 pub fn read_cpu_temp_c() -> Option<f32> {
-    let hwmon = find_hwmon("k10temp")?;
+    let hwmon = find_hwmon("k10temp").or_else(|| find_hwmon("coretemp"))?;
     let raw = read_trimmed(hwmon.join("temp1_input")).ok()?;
     raw.parse::<f32>().ok().map(|m| m / 1000.0)
 }
@@ -144,10 +144,7 @@ pub fn pwm_to_pct(pwm: u8) -> u8 {
 }
 
 pub fn read_fan_curve(channel: FanChannel) -> io::Result<FanCurve> {
-    let hwmon = find_hwmon("asus_custom_fan_curve").ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "hwmon asus_custom_fan_curve no encontrado")
-    })?;
-    read_fan_curve_from(&hwmon, channel)
+    read_fan_curve_from(&curve_hwmon()?, channel)
 }
 
 pub fn read_fan_curve_from(hwmon: &Path, channel: FanChannel) -> io::Result<FanCurve> {
@@ -171,9 +168,7 @@ pub fn read_fan_curve_from(hwmon: &Path, channel: FanChannel) -> io::Result<FanC
 }
 
 pub fn write_fan_curve(curve: &FanCurve) -> io::Result<()> {
-    let hwmon = find_hwmon("asus_custom_fan_curve").ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "hwmon asus_custom_fan_curve no encontrado")
-    })?;
+    let hwmon = curve_hwmon()?;
     let ch = curve.channel as u8;
     for (idx, pt) in curve.points.iter().enumerate() {
         let n = idx + 1;
@@ -193,27 +188,40 @@ pub fn write_fan_curve(curve: &FanCurve) -> io::Result<()> {
     )
 }
 
-/// Activa las curvas personalizadas almacenadas en el EC para los 3 ventiladores (`enable = 1`).
-/// `asus-wmi` resetea `pwm{1,2,3}_enable` a `2` cada vez que cambia `platform_profile`.
-pub fn enable_custom_curves() -> io::Result<()> {
-    let hwmon = find_hwmon("asus_custom_fan_curve").ok_or_else(|| {
+fn curve_hwmon() -> io::Result<PathBuf> {
+    find_hwmon("asus_custom_fan_curve").ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "hwmon asus_custom_fan_curve no encontrado")
-    })?;
-    for ch in 1..=3 {
-        write_value(hwmon.join(format!("pwm{ch}_enable")), "1")?;
+    })
+}
+
+/// Ventiladores con curva personalizada en este equipo (los TUF suelen tener 2, el G614PR 3).
+pub fn curve_channels() -> Vec<FanChannel> {
+    let Ok(hwmon) = curve_hwmon() else {
+        return Vec::new();
+    };
+    [FanChannel::Cpu, FanChannel::Gpu, FanChannel::Mid]
+        .into_iter()
+        .filter(|&c| hwmon.join(format!("pwm{}_enable", c as u8)).exists())
+        .collect()
+}
+
+fn set_all_enable(value: &str) -> io::Result<()> {
+    let hwmon = curve_hwmon()?;
+    for ch in curve_channels() {
+        write_value(hwmon.join(format!("pwm{}_enable", ch as u8)), value)?;
     }
     Ok(())
 }
 
-/// Devuelve los 3 ventiladores al control automático de fábrica del EC (`enable = 2`).
+/// Activa las curvas personalizadas almacenadas en el EC para cada ventilador (`enable = 1`).
+/// `asus-wmi` resetea `pwmN_enable` a `2` cada vez que cambia `platform_profile`.
+pub fn enable_custom_curves() -> io::Result<()> {
+    set_all_enable("1")
+}
+
+/// Devuelve los ventiladores al control automático de fábrica del EC (`enable = 2`).
 pub fn reset_fans_auto() -> io::Result<()> {
-    let hwmon = find_hwmon("asus_custom_fan_curve").ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "hwmon asus_custom_fan_curve no encontrado")
-    })?;
-    for ch in 1..=3 {
-        write_value(hwmon.join(format!("pwm{ch}_enable")), "2")?;
-    }
-    Ok(())
+    set_all_enable("2")
 }
 
 #[cfg(test)]
@@ -336,9 +344,26 @@ mod fs_tests {
         for ch in 1..=3 {
             assert_eq!(r.read(&format!("{CURVE}/pwm{ch}_enable")), "2\n");
         }
+        assert_eq!(curve_channels(), [FanChannel::Cpu, FanChannel::Gpu, FanChannel::Mid]);
         r.write(&format!("{CURVE}/pwm1_auto_point3_pwm"), "300\n");
         assert_eq!(read_fan_curve(FanChannel::Cpu).unwrap_err().kind(), io::ErrorKind::InvalidData);
         r.write(&format!("{CURVE}/pwm1_auto_point3_temp"), "-1\n");
         assert_eq!(read_fan_curve(FanChannel::Cpu).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn two_fan_machine_and_intel_temp() {
+        let r = FakeRoot::new();
+        assert!(curve_channels().is_empty());
+        r.write(&format!("{CURVE}/name"), "asus_custom_fan_curve\n")
+            .write(&format!("{CURVE}/pwm1_enable"), "2\n")
+            .write(&format!("{CURVE}/pwm2_enable"), "2\n")
+            .write("/sys/class/hwmon/hwmon2/name", "coretemp\n")
+            .write("/sys/class/hwmon/hwmon2/temp1_input", "61000\n");
+        assert_eq!(curve_channels(), [FanChannel::Cpu, FanChannel::Gpu]);
+        enable_custom_curves().unwrap();
+        assert_eq!(r.read(&format!("{CURVE}/pwm2_enable")), "1\n");
+        assert!(!r.path(&format!("{CURVE}/pwm3_enable")).exists(), "no debe crear un 3.er ventilador");
+        assert_eq!(read_cpu_temp_c(), Some(61.0));
     }
 }

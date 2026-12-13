@@ -1,12 +1,23 @@
-# Control del ROG Strix G16 (G614PR)
+# Control de portátiles ASUS ROG/TUF
 
-Vocabulario del dominio de este proyecto: energía, ventiladores, iluminación y teclas especiales de un único portátil. Sirve para que el código, la CLI, la TUI y las discusiones usen las mismas palabras para lo mismo.
+Vocabulario del dominio de este proyecto: energía, ventiladores, iluminación y teclas especiales de portátiles ROG/TUF. Sirve para que el código, la CLI, la TUI y las discusiones usen las mismas palabras para lo mismo.
 
 ## Equipo
 
 **G614PR**:
-El ASUS ROG Strix G16 para el que existe el proyecto; es el único modelo soportado.
-_Evitar_: G16 a secas, "portátiles ROG"
+El ASUS ROG Strix G16 de referencia: el único modelo probado en hardware real.
+_Evitar_: G16 a secas
+
+**Capacidad**:
+Algo que un equipo concreto expone en el kernel y el proyecto puede controlar (perfiles, límite de carga, un ventilador con curva, Aura, LampArray, teclas). Se detecta y no se presupone; `rogctl caps` las lista.
+_Evitar_: feature, soporte (a secas)
+
+**N-KEY**:
+El controlador USB interno del teclado ROG/TUF (vendor `0b05`, PIDs en `NKEY_PIDS`). Lleva el teclado, Aura y, en algunos modelos, LampArray.
+_Evitar_: teclado ASUS (puede ser uno externo)
+
+**No soportado**:
+La respuesta a un comando sobre una capacidad que este equipo no tiene.
 
 **EC**:
 El controlador embebido del portátil, que decide la velocidad de los ventiladores cuando no hay una curva personalizada activa.
@@ -40,7 +51,7 @@ El estado en que un cambio ya aceptado, como el modo MUX, espera al próximo rei
 ## Ventiladores
 
 **Ventilador**:
-Uno de los tres canales de ventilación: `cpu`, `gpu` o `mid` (el tercero).
+Uno de hasta tres canales de ventilación: `cpu`, `gpu` y, si el equipo lo tiene, `mid`.
 _Evitar_: fan 1/2/3, pwm1/2/3
 
 **Curva de ventilador**:

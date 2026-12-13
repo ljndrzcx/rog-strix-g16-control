@@ -8,7 +8,7 @@ use crate::sysfs::{armoury, battery, fans, profile, BoardInfo};
 
 pub const DEFAULT_SOCKET: &str = "/run/rog-g614d.sock";
 
-/// Genera un resumen legible del estado real del hardware G614PR.
+/// Genera un resumen legible del estado real del hardware.
 pub fn format_status() -> String {
     let mut s = String::new();
     let board = BoardInfo::read();
@@ -37,7 +37,7 @@ pub fn format_status() -> String {
     ));
 
     if let Some(temp) = fans::read_cpu_temp_c() {
-        s.push_str(&format!("CPU Temp (k10temp): {:.1}°C\n", temp));
+        s.push_str(&format!("CPU Temp: {:.1}°C\n", temp));
     }
 
     let rpms = fans::read_fan_rpms();
@@ -47,7 +47,7 @@ pub fn format_status() -> String {
     }
 
     s.push_str("\n--- ASUS Armoury (sysfs) ---\n");
-    for attr in armoury::read_all_known() {
+    for attr in armoury::read_all() {
         let bounds = match (attr.min, attr.max, &attr.possible) {
             (Some(lo), Some(hi), _) => format!("[{}..{}]", lo, hi),
             (_, _, Some(p)) => format!("{:?}", p),
@@ -59,10 +59,10 @@ pub fn format_status() -> String {
         s.push_str("  [!] Hay un cambio pendiente de reinicio (pending_reboot=1)\n");
     }
 
-    s.push_str("\n--- HID 0b05:19b6 (Teclado / Aura / LampArray) ---\n");
+    s.push_str("\n--- HID ASUS N-KEY (Teclado / Aura / LampArray) ---\n");
     let hids = discover_asus_hid();
     if hids.is_empty() {
-        s.push_str("  No se detectó ningún dispositivo HID 0b05:19b6\n");
+        s.push_str("  No se detectó ningún dispositivo HID N-KEY de ASUS\n");
     } else {
         for h in hids {
             s.push_str(&format!(
@@ -140,7 +140,7 @@ pub(crate) mod tests {
         has("Equipo: ROG Strix G16 (Board: G614PR, BIOS: G614PR.312)\n");
         has("Perfil: performance [disponibles: quiet, balanced, performance]\n");
         has("Batería: 57% (Charging) | Límite carga: 80% | AC: conectado\n");
-        has("CPU Temp (k10temp): 45.5°C\n");
+        has("CPU Temp: 45.5°C\n");
         has("Ventiladores: cpu_fan=2100 RPM | gpu_fan=1900 RPM\n");
         has(&format!("  {:24} = {:<4} [30..120]\n", "ppt_pl1_spl", 80));
         has(&format!("  {:24} = {:<4} [0, 1]\n", "gpu_mux_mode", 1));
@@ -160,7 +160,7 @@ pub(crate) mod tests {
         assert!(s.contains("Perfil: N/A [disponibles: ]\n"));
         assert!(s.contains("Batería: ?% (unknown) | Límite carga: ?% | AC: batería\n"));
         assert!(!s.contains("CPU Temp") && !s.contains("Ventiladores") && !s.contains("[!]"));
-        assert!(s.contains("No se detectó ningún dispositivo HID 0b05:19b6\n"));
+        assert!(s.contains("No se detectó ningún dispositivo HID N-KEY de ASUS\n"));
         assert!(s.contains("AUSENTE (control directo vía hidraw 0x5a)"));
         std::fs::remove_file(r.path("/sys/class/power_supply/ADP0/online")).unwrap();
         assert!(format_status().contains("| AC: ?\n"));

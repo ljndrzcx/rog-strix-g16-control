@@ -2,7 +2,7 @@
 name = "rog-g614"
 version = "0.2.0"
 edition = "2021"
-description = "Controlador ligero, CLI y TUI en Rust (ratatui) para ASUS ROG Strix G16 (G614PR) en Linux/NixOS"
+description = "Controlador ligero, CLI y TUI en Rust (ratatui) para portátiles ASUS ROG/TUF en Linux/NixOS (referencia: G614PR)"
 license = "MIT"
 
 [lib]

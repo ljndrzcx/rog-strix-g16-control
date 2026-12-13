@@ -40,7 +40,20 @@ pub struct AsusHidDevice {
     pub descriptor_len: usize,
 }
 
-/// Descubre las interfaces HID del controlador ASUS N-KEY (`0B05:19B6`).
+/// Vendor USB de ASUSTeK.
+pub const ASUS_VENDOR: u16 = 0x0b05;
+
+/// PIDs de teclados internos ROG/TUF (N-KEY) y lightbar, tomados de los alias de `hid_asus`.
+/// Se excluyen periféricos externos (ratones, teclados Claymore) para no tocarlos ni capturarlos.
+pub const NKEY_PIDS: &[u16] = &[0x1822, 0x1837, 0x1854, 0x1866, 0x1869, 0x18c6, 0x19b6, 0x1a30];
+
+/// `true` si `vendor`/`product` (hex, sin `0x`, cualquier caja) es un N-KEY ASUS conocido.
+pub fn is_nkey(vendor: &str, product: &str) -> bool {
+    u16::from_str_radix(vendor, 16) == Ok(ASUS_VENDOR)
+        && u16::from_str_radix(product, 16).is_ok_and(|p| NKEY_PIDS.contains(&p))
+}
+
+/// Descubre las interfaces HID de los N-KEY ASUS (`NKEY_PIDS`); el rol sale del descriptor.
 pub fn discover_asus_hid() -> Vec<AsusHidDevice> {
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(sys_path("/sys/bus/hid/devices")) else {
@@ -49,7 +62,9 @@ pub fn discover_asus_hid() -> Vec<AsusHidDevice> {
 
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.to_ascii_uppercase().contains("0B05:19B6") {
+        // Nombre sysfs: `BUS:VVVV:PPPP.N`.
+        let mut ids = name.split(['.', ':']).skip(1);
+        if !matches!((ids.next(), ids.next()), (Some(v), Some(p)) if is_nkey(v, p)) {
             continue;
         }
         let dev_path = entry.path();
@@ -90,7 +105,7 @@ pub fn open_role(role: AsusHidRole) -> io::Result<HidRawHandle> {
         .into_iter()
         .find(|d| d.role == role)
         .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("Interfaz {role:?} (0b05:19b6) no encontrada"))
+            io::Error::new(io::ErrorKind::NotFound, format!("Interfaz HID {role:?} de ASUS no encontrada"))
         })?;
     HidRawHandle::open(&dev.hidraw_path)
 }
@@ -178,17 +193,28 @@ pub(crate) mod tests {
         hid(&r, "0003:0B05:19B6.0003", &[0x05, 0x01], Some("hidraw5"));
         hid(&r, "0003:0B05:19B6.0004", AURA_DESC, None);
         hid(&r, "0003:046D:C52B.0005", AURA_DESC, Some("hidraw6"));
+        hid(&r, "0003:0B05:196B.0007", AURA_DESC, Some("hidraw7")); // teclado externo: fuera
+        hid(&r, "0003:0B05:1A30.0008", LAMP_DESC, Some("hidraw8")); // otro N-KEY: dentro
         r.mkdir("/sys/bus/hid/devices/0003:0B05:19B6.0006");
         r.mkdir("/sys/bus/hid/devices/0003:0B05:19B6.0001/hidraw/other");
         let mut found = discover_asus_hid();
         found.sort_by(|a, b| a.sysfs_id.cmp(&b.sysfs_id));
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
+        // Orden por id sysfs: 0B05:19B6.0001, 0B05:1A30.0008, 0b05:19b6.0002.
+        assert_eq!(found[1].hidraw_path, r.path("/dev/hidraw8"));
+        found.remove(1);
         assert_eq!(found[0].role, AsusHidRole::AuraNKey);
         assert_eq!(found[0].hidraw_path, r.path("/dev/hidraw3"));
         assert_eq!(found[0].descriptor_len, AURA_DESC.len());
         assert_eq!(found[0].sysfs_id, "0003:0B05:19B6.0001");
         assert_eq!(found[1].role, AsusHidRole::LampArray);
         assert_eq!(found[1].hidraw_path, r.path("/dev/hidraw4"));
+    }
+
+    #[test]
+    fn nkey_ids_parse_hex_any_case() {
+        assert!(is_nkey("0B05", "19B6") && is_nkey("0b05", "1866"));
+        assert!(!is_nkey("0b05", "196b") && !is_nkey("046d", "19b6") && !is_nkey("zz", "19b6") && !is_nkey("0b05", ""));
     }
 
     #[test]

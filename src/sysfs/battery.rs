@@ -1,11 +1,38 @@
+use std::fs;
 use std::io;
+use std::path::PathBuf;
 
 use super::{read_trimmed, sys_path, write_value};
 
-const BAT_THRESHOLD_PATH: &str = "/sys/class/power_supply/BAT0/charge_control_end_threshold";
-const BAT_CAPACITY_PATH: &str = "/sys/class/power_supply/BAT0/capacity";
-const BAT_STATUS_PATH: &str = "/sys/class/power_supply/BAT0/status";
-const AC_ONLINE_PATH: &str = "/sys/class/power_supply/ADP0/online";
+const PSU_ROOT: &str = "/sys/class/power_supply";
+
+/// Primer `power_supply` del tipo pedido; `Battery` excluye las de periféricos (`scope=Device`,
+/// p. ej. un ratón inalámbrico). Si ninguno declara tipo, usa el nombre clásico (`BAT0`/`ADP0`).
+fn find_supply(kind: &str, fallback: &str) -> PathBuf {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(sys_path(PSU_ROOT))
+        .map(|it| it.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    dirs.sort();
+    dirs.into_iter()
+        .find(|d| {
+            read_trimmed(d.join("type")).is_ok_and(|t| t == kind)
+                && read_trimmed(d.join("scope")).map_or(true, |s| s != "Device")
+        })
+        .unwrap_or_else(|| sys_path(PSU_ROOT).join(fallback))
+}
+
+fn battery_dir() -> PathBuf {
+    find_supply("Battery", "BAT0")
+}
+
+fn ac_online_path() -> PathBuf {
+    find_supply("Mains", "ADP0").join("online")
+}
+
+/// Ruta del límite de carga, si el firmware lo expone.
+pub fn charge_limit_path() -> Option<PathBuf> {
+    Some(battery_dir().join("charge_control_end_threshold")).filter(|p| p.exists())
+}
 
 #[derive(Debug, Clone)]
 pub struct BatteryStatus {
@@ -16,18 +43,19 @@ pub struct BatteryStatus {
 }
 
 pub fn read_status() -> BatteryStatus {
+    let bat = battery_dir();
     BatteryStatus {
-        capacity: read_trimmed(sys_path(BAT_CAPACITY_PATH)).ok().and_then(|s| s.parse().ok()),
-        status: read_trimmed(sys_path(BAT_STATUS_PATH)).unwrap_or_else(|_| "unknown".into()),
-        charge_limit: read_trimmed(sys_path(BAT_THRESHOLD_PATH))
+        capacity: read_trimmed(bat.join("capacity")).ok().and_then(|s| s.parse().ok()),
+        status: read_trimmed(bat.join("status")).unwrap_or_else(|_| "unknown".into()),
+        charge_limit: read_trimmed(bat.join("charge_control_end_threshold"))
             .ok()
             .and_then(|s| s.parse().ok()),
-        ac_online: read_trimmed(sys_path(AC_ONLINE_PATH)).ok().map(|s| s == "1"),
+        ac_online: is_ac_online(),
     }
 }
 
 pub fn is_ac_online() -> Option<bool> {
-    read_trimmed(sys_path(AC_ONLINE_PATH)).ok().map(|s| s == "1")
+    read_trimmed(ac_online_path()).ok().map(|s| s == "1")
 }
 
 pub fn set_charge_limit(limit: u8) -> io::Result<()> {
@@ -37,13 +65,38 @@ pub fn set_charge_limit(limit: u8) -> io::Result<()> {
             format!("Límite de carga {}% fuera de rango seguro (40..=100)", limit),
         ));
     }
-    write_value(sys_path(BAT_THRESHOLD_PATH), &limit.to_string())
+    write_value(battery_dir().join("charge_control_end_threshold"), &limit.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sysfs::fake::FakeRoot;
+
+    const BAT_THRESHOLD_PATH: &str = "/sys/class/power_supply/BAT0/charge_control_end_threshold";
+    const BAT_CAPACITY_PATH: &str = "/sys/class/power_supply/BAT0/capacity";
+    const BAT_STATUS_PATH: &str = "/sys/class/power_supply/BAT0/status";
+    const AC_ONLINE_PATH: &str = "/sys/class/power_supply/ADP0/online";
+
+    #[test]
+    fn finds_supplies_by_type_and_skips_peripherals() {
+        let r = FakeRoot::new();
+        assert_eq!(charge_limit_path(), None);
+        r.write("/sys/class/power_supply/AC0/type", "Mains\n")
+            .write("/sys/class/power_supply/AC0/online", "1\n")
+            .write("/sys/class/power_supply/BAT1/type", "Battery\n")
+            .write("/sys/class/power_supply/BAT1/capacity", "33\n")
+            .write("/sys/class/power_supply/BAT1/charge_control_end_threshold", "60\n")
+            .write("/sys/class/power_supply/hidpp_battery_0/type", "Battery\n")
+            .write("/sys/class/power_supply/hidpp_battery_0/scope", "Device\n")
+            .write("/sys/class/power_supply/hidpp_battery_0/capacity", "90\n")
+            .write("/sys/class/power_supply/ucsi-source-psy-USBC000:001/type", "USB\n");
+        let s = read_status();
+        assert_eq!((s.capacity, s.charge_limit, s.ac_online), (Some(33), Some(60), Some(true)));
+        assert!(charge_limit_path().unwrap().ends_with("BAT1/charge_control_end_threshold"));
+        set_charge_limit(70).unwrap();
+        assert_eq!(r.read("/sys/class/power_supply/BAT1/charge_control_end_threshold"), "70\n");
+    }
 
     #[test]
     fn read_status_parses_every_field() {

@@ -125,6 +125,9 @@ Reference configuration: [`config.example.toml`](config.example.toml) (packaged 
 ```bash
 rogctl status                                  # telemetry, profile, battery, and HID interfaces
 rogctl caps                                    # detected capabilities on this machine
+rogctl doctor                                  # check kernel, asus-armoury, uinput, asusd, and socket
+rogctl migrate-asusctl                         # preview migration from /etc/asusd/*.ron (dry-run)
+rogctl rules                                   # show the currently active [[rule]]
 rogctl profile set balanced                    # quiet | balanced | performance | next
 rogctl battery limit 80                        # battery charge limit (40–100 %)
 rogctl fan auto                                # return fan control to the EC
@@ -135,11 +138,23 @@ sudo rogctl probe                              # inspect HID interfaces and evde
 
 Run `rogctl --help` for the full command list (`power`, `mux`, `fan set`, `keys-debug`, `restore`).
 
+### Diagnostics & Migration (`doctor`, `migrate-asusctl`)
+
+- `rogctl doctor [--config <path>]` verifies the environment (kernel ≥ 6.19, `asus-armoury`, `uinput`, conflicting `asusd`/`supergfxd` processes, socket permissions/group, and detected capabilities) and exits `1` if any check fails.
+- `rogctl migrate-asusctl [--write] [--config <path>]` reads `/etc/asusd/*.ron` (best-effort) and prints a proposed config and diff. By default it does **not** write anything; `--write` updates the config and leaves a `.bak` backup. On NixOS (when the target config is in `/nix/store`), it never writes and instead suggests the equivalent `services.rog-g614.*` options.
+
+### Automatic Rules (`[[rule]]`)
+
+You can define `[[rule]]` blocks at the end of `/etc/rog-g614/config.toml` (see [`config.example.toml`](config.example.toml)) matching AC state (`ac`), running processes (`process`, matching `/proc/<pid>/comm`), or CPU temperature (`cpu_temp_above` with `hysteresis`). Conditions combine with AND, and the **last** matching rule in the file wins; check the active one with `rogctl rules`.
+
+- Rule `actions` are **`rogctl` protocol commands**, never shell commands, and `mux set` is not allowed.
+- When a rule stops matching, the daemon restores the AC/battery profile, the configured `charge_limit`, and the saved lighting state. It does **not** revert `power set`, `battery limit` (if `charge_limit` is not set in the config), or `fan set` curve points.
+
 ## `rog-tui` Keybindings
 
 | Key | Action |
 | :--- | :--- |
-| `Tab`, `F1`–`F3` | Switch tab (Aura & LEDs · Power & GPU · Fan curves) |
+| `Tab`, `F1`–`F4` | Switch tab (Aura & LEDs · Power & GPU · Fan curves · Monitor: temperature, fan, and battery graphs) |
 | `1` `2` `3` | Quiet, balanced, or performance profile |
 | Arrow keys (`Shift` = large step) | Navigate and adjust values |
 | `Enter` | Apply or load |
@@ -148,6 +163,17 @@ Run `rogctl --help` for the full command list (`power`, `mux`, `fan set`, `keys-
 | `f` | Switch fan channel |
 | `r` | Return to automatic EC fan control |
 | `q` | Quit |
+
+## Testing Without ASUS Hardware
+
+Both `rog-g614d` and `rogctl` accept `--sys-root <dir>` (testing only; `/` is rejected) to read `/sys`, `/dev`, `/proc`, and `/etc` from a fixture directory without touching real hardware. In simulated mode, `rog-g614d` requires its own `--config` with `socket_path` and `state_path` outside `/run` and `/var/lib`, and `rogctl --socket <path>` talks to that socket.
+
+```bash
+cargo test --test sim                          # runs the simulated daemon/CLI integration suite
+rogctl probe --dump ./my-board-dump            # dumps hardware sysfs tree without serials
+```
+
+If you own another ASUS ROG/TUF laptop, you can help expand test coverage by generating a dump with `rogctl probe --dump <dir>` — **review the dumped files before uploading** to make sure no personal data is present, and attach it to an issue.
 
 ## Technical Documentation
 

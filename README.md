@@ -26,3 +26,9 @@ sudo ./target/release/rog-g614d --config ./config.example.toml
 - `1` / `2` / `3`: perfil Silencioso / Balanceado / Turbo
 - `↑` `↓` `←` `→` (`Shift` paso rápido): navegar y ajustar sliders (RGB en tiempo real)
 - `s`: guardar preset RGB en el slot seleccionado (`1–3`) · `Enter`: aplicar / cargar · `m`: aplicar 8 LEDs · `f`: cambiar ventilador · `r`: restaurar Auto (EC) · `q`: salir
+
+---
+
+## Licencia
+
+[MIT](LICENSE) © 2026 shwk1

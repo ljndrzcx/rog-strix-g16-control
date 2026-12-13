@@ -3,13 +3,13 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 
-use rog_g614::hid::aura::{probe_lamparray, probe_lamparray_leds};
-use rog_g614::hid::raw::discover_asus_hid;
-use rog_g614::input::evdev::{discover_asus_inputs, read_event, EV_KEY};
-use rog_g614::config::Config;
-use rog_g614::protocol::{client, format_status, Command, DEFAULT_SOCKET};
-use rog_g614::sysfs::{set_process_root, sys_path, take_opt};
-use rog_g614::{doctor, migrate};
+use rogd::hid::aura::{probe_lamparray, probe_lamparray_leds};
+use rogd::hid::raw::discover_asus_hid;
+use rogd::input::evdev::{discover_asus_inputs, read_event, EV_KEY};
+use rogd::config::Config;
+use rogd::protocol::{client, format_status, Command, DEFAULT_SOCKET};
+use rogd::sysfs::{set_process_root, sys_path, take_opt};
+use rogd::{doctor, migrate};
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,7 +34,7 @@ fn main() {
 
     match args[0].as_str() {
         "tui" => {
-            if let Err(e) = rog_g614::tui::run_tui() {
+            if let Err(e) = rogd::tui::run_tui() {
                 eprintln!("Error en TUI: {e}");
                 std::process::exit(1);
             }
@@ -46,7 +46,7 @@ fn main() {
         }
         // Solo lectura de sysfs: no necesita daemon ni root.
         "caps" => {
-            print!("{}", rog_g614::caps::Capabilities::detect().to_text());
+            print!("{}", rogd::caps::Capabilities::detect().to_text());
             return;
         }
         "doctor" => {
@@ -129,7 +129,7 @@ fn config_arg(args: &[String]) -> String {
 }
 
 fn run_dump(dir: &str) {
-    match rog_g614::probe::dump(Path::new(dir)) {
+    match rogd::probe::dump(Path::new(dir)) {
         Ok(r) => println!("Volcado en {dir}: {} archivos copiados, {} omitidos (ilegibles, grandes o no texto).", r.copied, r.skipped),
         Err(e) => {
             eprintln!("Error: {e}");

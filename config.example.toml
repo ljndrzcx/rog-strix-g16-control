@@ -1,4 +1,4 @@
-# Configuración de ejemplo para rogd (/etc/rog-g614/config.toml)
+# Configuración de ejemplo para rogd (/etc/rogd/config.toml)
 
 socket_path = "/run/rogd.sock"
 

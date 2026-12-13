@@ -3,7 +3,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Axis, Block, BorderType, Borders, Chart, Dataset, GraphType, Paragraph, Sparkline, Tabs, Wrap,
+    Axis, Block, BorderType, Borders, Chart, Clear, Dataset, GraphType, Paragraph, Sparkline, Tabs, Wrap,
 };
 use ratatui::Frame;
 
@@ -14,9 +14,49 @@ use super::state::{
 use super::monitor::fmt_minutes;
 use super::theme::Theme;
 
+/// Alto = 2 de margen + 3+4+3+14+4 de `draw`; ancho = atajos de Aura (106, los más largos) + 2 de borde + 2 de margen.
+const MIN_COLS: u16 = 110;
+const MIN_ROWS: u16 = 30;
+
+/// Aviso centrado cuando la terminal es menor que el mínimo; nunca entra en pánico (recorta por caracteres).
+fn draw_too_small(frame: &mut Frame, area: Rect, theme: &Theme) {
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(theme.window_bg).fg(theme.fg)),
+        area,
+    );
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let fit = |s: String| -> String { s.chars().take(area.width as usize).collect() };
+    let texts = [
+        ("Agranda la terminal".to_string(), Style::default().fg(theme.warn).add_modifier(Modifier::BOLD)),
+        (
+            format!("mínimo {MIN_COLS}×{MIN_ROWS} · ahora {}×{}", area.width, area.height),
+            Style::default().fg(theme.fg),
+        ),
+        ("q salir".to_string(), Style::default().fg(theme.muted)),
+    ];
+    let lines: Vec<Line> = texts
+        .into_iter()
+        .take(area.height as usize)
+        .map(|(t, st)| Line::from(Span::styled(fit(t), st)))
+        .collect();
+    let h = lines.len() as u16;
+    let y = area.y + (area.height - h) / 2;
+    frame.render_widget(
+        Paragraph::new(lines).alignment(Alignment::Center),
+        Rect::new(area.x, y, area.width, h),
+    );
+}
+
 pub fn draw(frame: &mut Frame, app: &AppState) {
     let theme = app.theme();
     let area = frame.area();
+    if area.width < MIN_COLS || area.height < MIN_ROWS {
+        draw_too_small(frame, area, &theme);
+        return;
+    }
     frame.render_widget(
         Block::default().style(Style::default().bg(theme.window_bg).fg(theme.fg)),
         area,
@@ -1008,7 +1048,7 @@ mod tests {
 
     #[test]
     fn uses_strictly_square_borders_across_all_tabs_and_modes() {
-        let backend = TestBackend::new(100, 30);
+        let backend = TestBackend::new(MIN_COLS, MIN_ROWS);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = AppState::new();
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -1097,16 +1137,47 @@ mod tests {
     #[test]
     fn small_and_large_terminals_render_every_tab_without_panic() {
         let (_r, mut app) = fake_app(crate::tui::state::full_caps());
-        for (w, h) in [(80, 24), (120, 40), (40, 10)] {
+        let sizes = [
+            (0, 0), (1, 1), (10, 3), (0, 10), (10, 0), (40, 10), (80, 24),
+            (MIN_COLS - 1, MIN_ROWS), (MIN_COLS, MIN_ROWS - 1),
+            (MIN_COLS, MIN_ROWS), (120, 40), (200, 60),
+        ];
+        for (w, h) in sizes {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             for tab in ActiveTab::ALL {
                 app.tab = tab;
                 terminal.draw(|f| draw(f, &app)).unwrap();
+                let txt = buf_to_string(terminal.backend().buffer());
+                let small = w < MIN_COLS || h < MIN_ROWS;
+                assert_eq!(txt.contains("Agranda"), small && w >= 7 && h >= 1, "{w}x{h} {tab:?}");
+                if small {
+                    assert!(!txt.contains("Temp CPU"), "{w}x{h} dibuja UI normal");
+                } else {
+                    assert!(txt.contains("Temp CPU") && !txt.contains("Agranda"), "{w}x{h}");
+                }
             }
         }
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let txt = buf_to_string(terminal.backend().buffer());
+        assert!(txt.contains("mínimo 110×30 · ahora 80×24") && txt.contains("q salir"));
         app.tab = ActiveTab::Monitor;
         let txt = buf_to_string(&render_to_buf(&app));
         assert!(txt.contains("Tab vista · q salir"));
+    }
+
+    #[test]
+    fn shortcut_line_is_fully_visible_at_minimum_size_in_every_tab() {
+        let (_r, mut app) = fake_app(crate::tui::state::full_caps());
+        for tab in ActiveTab::ALL {
+            app.tab = tab;
+            let mut terminal = Terminal::new(TestBackend::new(MIN_COLS, MIN_ROWS)).unwrap();
+            terminal.draw(|f| draw(f, &app)).unwrap();
+            let txt = buf_to_string(terminal.backend().buffer());
+            let want: String = shortcuts_line(tab, &app.theme()).spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(txt.contains(want.trim_end()), "{tab:?}: atajos cortados");
+            assert!(!txt.contains("Agranda"), "{tab:?}");
+        }
     }
 
     #[test]

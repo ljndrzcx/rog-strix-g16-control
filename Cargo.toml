@@ -1,12 +1,12 @@
 [package]
-name = "rog-g614"
-version = "0.2.0"
+name = "rogd"
+version = "1.0.0"
 edition = "2021"
 description = "Controlador ligero, CLI y TUI en Rust (ratatui) para portátiles ASUS ROG/TUF en Linux/NixOS (referencia: G614PR)"
 license = "MIT"
 
 [lib]
-name = "rog_g614"
+name = "rogd"
 path = "src/lib.rs"
 
 [[bin]]
@@ -34,7 +34,7 @@ codegen-units = 1
 strip = true
 
 [package.metadata.deb]
-name = "rog-g614"
+name = "rogd"
 maintainer = "shwk1 <https://github.com/shwk1>"
 copyright = "2026, shwk1"
 license-file = ["LICENSE", "0"]
@@ -45,13 +45,13 @@ section = "utils"
 priority = "optional"
 depends = "$auto, systemd"
 conflicts = "asusctl"
-conf-files = ["/etc/rog-g614/config.toml"]
+conf-files = ["/etc/rogd/config.toml"]
 maintainer-scripts = "dist/deb/scripts"
 assets = [
     ["target/release/rogd", "usr/bin/", "755"],
     ["target/release/rogctl", "usr/bin/", "755"],
     ["target/release/rog-tui", "usr/bin/", "755"],
     ["dist/rogd.service", "lib/systemd/system/rogd.service", "644"],
-    ["config.example.toml", "etc/rog-g614/config.toml", "644"],
-    ["README.md", "usr/share/doc/rog-g614/README.md", "644"],
+    ["config.example.toml", "etc/rogd/config.toml", "644"],
+    ["README.md", "usr/share/doc/rogd/README.md", "644"],
 ]

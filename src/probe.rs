@@ -146,7 +146,7 @@ pub fn dump(dest: &Path) -> Result<DumpReport, String> {
     }
 
     let readme = format!(
-        "Volcado de diagnóstico generado con rogctl probe --dump el {}.\nUsable como raíz simulada: rogctl --sys-root <este directorio> ...\nSolo contiene archivos de texto de la lista blanca de rog-g614 (sin seriales, UUID ni identificadores).\n",
+        "Volcado de diagnóstico generado con rogctl probe --dump el {}.\nUsable como raíz simulada: rogctl --sys-root <este directorio> ...\nSolo contiene archivos de texto de la lista blanca de rogd (sin seriales, UUID ni identificadores).\n",
         today()
     );
     fs::write(dest.join("README"), readme).map_err(|e| format!("no se pudo escribir README: {e}"))?;

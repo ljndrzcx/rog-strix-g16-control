@@ -5,11 +5,11 @@ After=systemd-udevd.service
 Conflicts=asusd.service
 
 [Service]
-ExecStart=/usr/bin/rogd --config /etc/rog-g614/config.toml
+ExecStart=/usr/bin/rogd --config /etc/rogd/config.toml
 Restart=on-failure
 RestartSec=2
-# Crea /var/lib/rog-g614 (state.json). No hay RuntimeDirectory: el socket es /run/rogd.sock, no un subdirectorio.
-StateDirectory=rog-g614
+# Crea /var/lib/rogd (state.json). No hay RuntimeDirectory: el socket es /run/rogd.sock, no un subdirectorio.
+StateDirectory=rogd
 
 # Endurecimiento. Faltan a propósito ProtectKernelTunables, PrivateDevices y DevicePolicy=closed:
 # el daemon escribe en /sys (asus-armoury, hwmon, power_supply, platform_profile) y en /dev (hidraw, uinput, input).
@@ -18,7 +18,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
-ReadWritePaths=/var/lib/rog-g614 /run
+ReadWritePaths=/var/lib/rogd /run
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
@@ -31,5 +31,3 @@ MemoryDenyWriteExecute=yes
 
 [Install]
 WantedBy=multi-user.target
-# Nombre anterior al renombrado; retirar en la versión siguiente.
-Alias=rog-g614d.service

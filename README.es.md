@@ -40,7 +40,7 @@ Estados:
 
 ### Cómo aportar un modelo
 
-Si pruebas `rog-g614` en otro portátil ASUS ROG o TUF, abre un [issue](https://github.com/shwk1/rog-strix-g16-control/issues/new) pegando la salida de:
+Si pruebas `rogd` en otro portátil ASUS ROG o TUF, abre un [issue](https://github.com/shwk1/rog-strix-g16-control/issues/new) pegando la salida de:
 
 ```bash
 uname -r
@@ -56,12 +56,12 @@ Indica brevemente qué funciona y qué falla (perfiles, límite de carga, curvas
 
 ```nix
 # flake.nix
-inputs.rog-g614.url = "github:shwk1/rog-strix-g16-control";
+inputs.rogd.url = "github:shwk1/rog-strix-g16-control";
 
 # configuration.nix
-imports = [ inputs.rog-g614.nixosModules.default ];
+imports = [ inputs.rogd.nixosModules.default ];
 
-services.rog-g614 = {
+services.rogd = {
   enable = true;
   acProfile = "balanced";
   batteryProfile = "quiet";
@@ -87,18 +87,18 @@ La plantilla de metadatos para `cargo-deb` y los scripts del mantenedor están e
 # Tras añadir [package.metadata.deb] de dist/deb/cargo-deb.toml a Cargo.toml:
 cargo install cargo-deb
 cargo deb --locked
-sudo apt install ./target/debian/rog-g614_*.deb
-# Debian/Ubuntu no tienen grupo `wheel`: pon socket_group = "sudo" en /etc/rog-g614/config.toml
+sudo apt install ./target/debian/rogd_*.deb
+# Debian/Ubuntu no tienen grupo `wheel`: pon socket_group = "sudo" en /etc/rogd/config.toml
 sudo systemctl enable --now rogd.service
 ```
 
 ### Fedora / RHEL / openSUSE (`.rpm`)
 
-El archivo spec RPM está en [`dist/rpm/rog-g614.spec`](dist/rpm/rog-g614.spec) (declara `Conflicts: asusctl`):
+El archivo spec RPM está en [`dist/rpm/rogd.spec`](dist/rpm/rogd.spec) (declara `Conflicts: asusctl`):
 
 ```bash
-rpmbuild -bb dist/rpm/rog-g614.spec
-sudo dnf install ~/rpmbuild/RPMS/x86_64/rog-g614-*.rpm
+rpmbuild -bb dist/rpm/rogd.spec
+sudo dnf install ~/rpmbuild/RPMS/x86_64/rogd-*.rpm
 sudo systemctl enable --now rogd.service
 ```
 
@@ -118,7 +118,7 @@ En otra terminal (sin `sudo`, perteneciendo al grupo configurado en el socket, `
 ./target/release/rogctl status
 ```
 
-La configuración de referencia está en [`config.example.toml`](config.example.toml) (instalada en `/etc/rog-g614/config.toml` por los paquetes).
+La configuración de referencia está en [`config.example.toml`](config.example.toml) (instalada en `/etc/rogd/config.toml` por los paquetes).
 
 ## Comandos frecuentes de `rogctl`
 
@@ -141,11 +141,11 @@ Ejecuta `rogctl --help` para ver el listado completo (`power`, `mux`, `fan set`,
 ### Diagnóstico y migración (`doctor`, `migrate-asusctl`)
 
 - `rogctl doctor [--config <ruta>]` comprueba el entorno (kernel ≥ 6.19, `asus-armoury`, `uinput`, procesos rivales `asusd`/`supergfxd`, permisos/grupo del socket y resumen de capacidades) y sale con `1` si hay algún fallo.
-- `rogctl migrate-asusctl [--write] [--config <ruta>]` lee `/etc/asusd/*.ron` (best effort) y muestra la configuración propuesta y un diff. Por defecto **no escribe** nada; con `--write` guarda los cambios y deja una copia `.bak`. En NixOS (si la config apunta a `/nix/store`) no escribe y sugiere las opciones `services.rog-g614.*`.
+- `rogctl migrate-asusctl [--write] [--config <ruta>]` lee `/etc/asusd/*.ron` (best effort) y muestra la configuración propuesta y un diff. Por defecto **no escribe** nada; con `--write` guarda los cambios y deja una copia `.bak`. En NixOS (si la config apunta a `/nix/store`) no escribe y sugiere las opciones `services.rogd.*`.
 
 ### Reglas automáticas (`[[rule]]`)
 
-Puedes definir bloques `[[rule]]` al final de `/etc/rog-g614/config.toml` (ver [`config.example.toml`](config.example.toml)) según cargador (`ac`), procesos en ejecución (`process`, sobre `/proc/<pid>/comm`) o temperatura de CPU (`cpu_temp_above` con `hysteresis`). Las condiciones se combinan con AND y gana la **última** regla del archivo que coincide; puedes consultar la activa con `rogctl rules`.
+Puedes definir bloques `[[rule]]` al final de `/etc/rogd/config.toml` (ver [`config.example.toml`](config.example.toml)) según cargador (`ac`), procesos en ejecución (`process`, sobre `/proc/<pid>/comm`) o temperatura de CPU (`cpu_temp_above` con `hysteresis`). Las condiciones se combinan con AND y gana la **última** regla del archivo que coincide; puedes consultar la activa con `rogctl rules`.
 
 - Las acciones (`actions`) son **comandos de `rogctl`**, nunca comandos de shell, y `mux set` no se permite.
 - Al dejar de coincidir la regla vuelven el perfil AC/batería, el límite de carga fijado en la config y la luz guardada. **No** se revierten `power set`, `battery limit` (si la config no fija `charge_limit`) ni los puntos de `fan set`.
@@ -163,6 +163,8 @@ Puedes definir bloques `[[rule]]` al final de `/etc/rog-g614/config.toml` (ver [
 | `f` | Cambiar de ventilador |
 | `r` | Volver al control automático del EC |
 | `q` | Salir |
+
+La TUI necesita una terminal de al menos **110×30**; si es más pequeña muestra un aviso para agrandarla.
 
 ## Probar sin hardware ASUS
 

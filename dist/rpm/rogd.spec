@@ -1,5 +1,5 @@
-Name:           rog-g614
-Version:        0.2.0
+Name:           rogd
+Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Lightweight Rust daemon, CLI and TUI for ASUS ROG/TUF laptops on Linux
 
@@ -33,7 +33,7 @@ install -Dpm 0755 target/release/rogd %{buildroot}%{_bindir}/rogd
 install -Dpm 0755 target/release/rogctl %{buildroot}%{_bindir}/rogctl
 install -Dpm 0755 target/release/rog-tui %{buildroot}%{_bindir}/rog-tui
 install -Dpm 0644 dist/rogd.service %{buildroot}%{_unitdir}/rogd.service
-install -Dpm 0644 config.example.toml %{buildroot}%{_sysconfdir}/rog-g614/config.toml
+install -Dpm 0644 config.example.toml %{buildroot}%{_sysconfdir}/rogd/config.toml
 
 %post
 %systemd_post rogd.service
@@ -51,9 +51,10 @@ install -Dpm 0644 config.example.toml %{buildroot}%{_sysconfdir}/rog-g614/config
 %{_bindir}/rogctl
 %{_bindir}/rog-tui
 %{_unitdir}/rogd.service
-%dir %{_sysconfdir}/rog-g614
-%config(noreplace) %{_sysconfdir}/rog-g614/config.toml
+%dir %{_sysconfdir}/rogd
+%config(noreplace) %{_sysconfdir}/rogd/config.toml
 
 %changelog
-* Sun Dec 13 2026 shwk1 <https://github.com/shwk1> - 0.2.0-1
+* Sun Dec 13 2026 shwk1 <https://github.com/shwk1> - 1.0.0-1
+- 1.0.0 "Karane": rename to rogd (package, paths, NixOS option)
 - Initial RPM package for capability-based ROG/TUF support

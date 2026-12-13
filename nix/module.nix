@@ -1,7 +1,7 @@
 { config, lib, pkgs, ... }:
 
 let
-  cfg = config.services.rog-g614;
+  cfg = config.services.rogd;
   sleepTargets = [ "suspend.target" "hibernate.target" "hybrid-sleep.target" "suspend-then-hibernate.target" ];
   # toJSON escapa comillas y barras: un comando con `"` ya no rompe el TOML.
   formatList = xs: "[${lib.concatMapStringsSep ", " toString xs}]";
@@ -20,10 +20,10 @@ let
   '' + ''
     actions = ${builtins.toJSON r.actions}
   '';
-  configFile = pkgs.writeText "rog-g614-config.toml" (''
+  configFile = pkgs.writeText "rogd-config.toml" (''
     socket_path = "/run/rogd.sock"
     socket_group = ${builtins.toJSON cfg.socketGroup}
-    state_path = "/var/lib/rog-g614/state.json"
+    state_path = "/var/lib/rogd/state.json"
     ac_profile = "${cfg.acProfile}"
     bat_profile = "${cfg.batteryProfile}"
     charge_limit = ${toString cfg.chargeLimit}
@@ -38,7 +38,7 @@ let
   '' + lib.concatMapStrings renderRule cfg.rules);
 in
 {
-  options.services.rog-g614 = {
+  options.services.rogd = {
     enable = lib.mkEnableOption "Demonio ligero rogd y CLI rogctl para ASUS ROG Strix G16 G614PR";
 
     package = lib.mkOption {
@@ -171,14 +171,12 @@ in
 
     systemd.services.rogd = {
       description = "ASUS ROG Strix G16 (G614PR) Control Daemon";
-      # Nombre anterior al renombrado: `systemctl status rog-g614d` sigue funcionando. Retirar en la versión siguiente.
-      aliases = [ "rog-g614d.service" ];
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-udevd.service" ];
       conflicts = [ "asusd.service" ];
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/rogd --config ${configFile}";
-        StateDirectory = "rog-g614";
+        StateDirectory = "rogd";
         Restart = "on-failure";
         RestartSec = 2;
 
@@ -189,7 +187,7 @@ in
         ProtectSystem = "strict";
         ProtectHome = "read-only";
         PrivateTmp = true;
-        ReadWritePaths = [ "/var/lib/rog-g614" "/run" ];
+        ReadWritePaths = [ "/var/lib/rogd" "/run" ];
         RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" ];
         SystemCallFilter = [ "@system-service" ];
         SystemCallArchitectures = "native";
@@ -202,7 +200,7 @@ in
       };
     };
 
-    systemd.services.rog-g614-resume = {
+    systemd.services.rogd-resume = {
       description = "Restore ROG G614PR RGB, charge limit and custom fan curves after suspend";
       # post-resume.target no existe en systemd: un oneshot "WantedBy+After" de cada
       # target de suspensión es el patrón estándar para correr justo al despertar.

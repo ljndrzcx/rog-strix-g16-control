@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::config::Config;
 use crate::sysfs::sys_path;
 
-pub const DEFAULT_CONFIG: &str = "/etc/rog-g614/config.toml";
+pub const DEFAULT_CONFIG: &str = "/etc/rogd/config.toml";
 /// Tope por archivo: un `.ron` legítimo pesa pocos KiB.
 const MAX_RON: u64 = 1 << 20;
 const EXAMPLE: &str = include_str!("../config.example.toml");
@@ -191,13 +191,13 @@ fn in_nix_store(p: &Path) -> bool {
 fn nix_hint(f: &Found) -> String {
     let mut s = String::from("La config está en /nix/store (solo lectura); no se escribe. Opciones equivalentes en tu configuración de NixOS:\n");
     if let Some(n) = f.charge_limit {
-        s.push_str(&format!("  services.rog-g614.chargeLimit = {n};\n"));
+        s.push_str(&format!("  services.rogd.chargeLimit = {n};\n"));
     }
     if let Some(p) = &f.ac_profile {
-        s.push_str(&format!("  services.rog-g614.acProfile = \"{p}\";\n"));
+        s.push_str(&format!("  services.rogd.acProfile = \"{p}\";\n"));
     }
     if let Some(p) = &f.bat_profile {
-        s.push_str(&format!("  services.rog-g614.batteryProfile = \"{p}\";\n"));
+        s.push_str(&format!("  services.rogd.batteryProfile = \"{p}\";\n"));
     }
     s
 }
@@ -316,10 +316,10 @@ mod tests {
         let rep = run(DEFAULT_CONFIG, false).unwrap();
         assert!(rep.contains("- charge_limit = 80") && rep.contains("+ charge_limit = 75") && rep.contains("No se ha escrito nada"), "{rep}");
         assert_eq!(r.read(DEFAULT_CONFIG), "charge_limit = 80\n");
-        assert!(!r.path("/etc/rog-g614/config.toml.bak").exists());
+        assert!(!r.path("/etc/rogd/config.toml.bak").exists());
 
         run(DEFAULT_CONFIG, true).unwrap();
-        assert_eq!(r.read("/etc/rog-g614/config.toml.bak"), "charge_limit = 80\n");
+        assert_eq!(r.read("/etc/rogd/config.toml.bak"), "charge_limit = 80\n");
         let c = Config::parse(&r.read(DEFAULT_CONFIG)).unwrap();
         assert_eq!(c.charge_limit, Some(75));
     }
@@ -338,11 +338,11 @@ mod tests {
     #[test]
     fn nix_store_config_is_never_written() {
         let r = FakeRoot::new();
-        r.write("/etc/asusd/asusd.ron", ASUSD).mkdir("/etc/rog-g614");
+        r.write("/etc/asusd/asusd.ron", ASUSD).mkdir("/etc/rogd");
         std::os::unix::fs::symlink("/nix/store/aaaa-config.toml", r.path(DEFAULT_CONFIG)).unwrap();
         let e = run(DEFAULT_CONFIG, true).unwrap_err();
-        assert!(e.contains("services.rog-g614.chargeLimit = 75;") && e.contains("acProfile = \"performance\""), "{e}");
-        assert!(!r.path("/etc/rog-g614/config.toml.bak").exists());
+        assert!(e.contains("services.rogd.chargeLimit = 75;") && e.contains("acProfile = \"performance\""), "{e}");
+        assert!(!r.path("/etc/rogd/config.toml.bak").exists());
     }
 
     #[test]

@@ -328,8 +328,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "rog-g614"
-version = "0.2.0"
+name = "rogd"
+version = "1.0.0"
 dependencies = [
  "crossterm",
  "ratatui",

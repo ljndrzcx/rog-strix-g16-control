@@ -14,15 +14,15 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use rog_g614::config::{Config, Rule};
-use rog_g614::hid::aura::{set_aura_effect, set_kbd_brightness, AuraMode, AuraSpeed, AuraZone, Rgb};
-use rog_g614::input::evdev::{
+use rogd::config::{Config, Rule};
+use rogd::hid::aura::{set_aura_effect, set_kbd_brightness, AuraMode, AuraSpeed, AuraZone, Rgb};
+use rogd::input::evdev::{
     discover_asus_inputs, grab_device, read_event, VirtualKeyboard, EV_KEY, EV_SYN, SYN_REPORT,
 };
-use rog_g614::input::mapper::CopilotMapper;
-use rog_g614::procs::scan_comms;
-use rog_g614::protocol::{Command, PersistSlot, DEFAULT_SOCKET, LEGACY_SOCKET};
-use rog_g614::sysfs::{battery, fans, profile, set_process_root, sys_path, take_opt};
+use rogd::input::mapper::CopilotMapper;
+use rogd::procs::scan_comms;
+use rogd::protocol::{Command, PersistSlot};
+use rogd::sysfs::{battery, fans, profile, set_process_root, sys_path, take_opt};
 
 /// Plazo total para recibir la línea (no por lectura): un goteo de bytes no puede retener el accept secuencial.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -55,7 +55,7 @@ fn peer_cred(stream: &UnixStream) -> Option<(i32, u32)> {
     (rc == 0).then_some((cred.pid, cred.uid))
 }
 
-/// Estado RGB/brillo persistido entre reinicios y suspensiones (`/var/lib/rog-g614/state.json`).
+/// Estado RGB/brillo persistido entre reinicios y suspensiones (`/var/lib/rogd/state.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedState {
     last_brightness_cmd: Option<String>,
@@ -107,7 +107,7 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--config")
         .map(|w| w[1].as_str())
-        .unwrap_or("/etc/rog-g614/config.toml");
+        .unwrap_or("/etc/rogd/config.toml");
 
     let cfg = Arc::new(Config::load(cfg_path).unwrap_or_else(|e| {
         eprintln!("[rogd] Error fatal en la configuración {cfg_path}: {e}");
@@ -225,35 +225,12 @@ fn main() {
     });
     configure_socket_permissions(sock_path, &cfg.socket_group);
     eprintln!("[rogd] Escuchando en {}", sock_path.display());
-    if cfg.socket_path == DEFAULT_SOCKET {
-        link_legacy_socket(Path::new(LEGACY_SOCKET), sock_path);
-    }
 
     for stream in listener.incoming() {
         match stream {
             Ok(s) => handle_client(s, &cfg, &last_profile, &persisted, &kbd_brightness, &active_rule),
             Err(e) => eprintln!("[rogd] Error aceptando conexión: {e}"),
         }
-    }
-}
-
-/// Symlink de compatibilidad `/run/rog-g614d.sock -> /run/rogd.sock` durante una versión.
-/// Solo reemplaza un symlink o socket previo: nunca borra un archivo regular ni un directorio.
-fn link_legacy_socket(legacy: &Path, target: &Path) {
-    use std::os::unix::fs::FileTypeExt;
-    match fs::symlink_metadata(legacy) {
-        Ok(m) if m.file_type().is_symlink() || m.file_type().is_socket() => {
-            let _ = fs::remove_file(legacy);
-        }
-        Ok(_) => {
-            eprintln!("[rogd] Aviso: {} existe y no es socket ni symlink; no se crea el alias", legacy.display());
-            return;
-        }
-        Err(_) => {}
-    }
-    match std::os::unix::fs::symlink(target, legacy) {
-        Ok(()) => eprintln!("[rogd] Alias de compatibilidad: {} -> {}", legacy.display(), target.display()),
-        Err(e) => eprintln!("[rogd] Aviso: no se pudo crear {}: {e}", legacy.display()),
     }
 }
 
@@ -736,30 +713,6 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    #[test]
-    fn legacy_socket_alias_replaces_links_and_sockets_but_never_regular_files() {
-        let dir = std::env::temp_dir().join(format!("rogd_legacy_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let (target, legacy) = (dir.join("rogd.sock"), dir.join("rog-g614d.sock"));
-        let _l = UnixListener::bind(&target).unwrap();
-
-        std::os::unix::fs::symlink(dir.join("viejo"), &legacy).unwrap(); // symlink colgante
-        link_legacy_socket(&legacy, &target);
-        assert_eq!(fs::read_link(&legacy).unwrap(), target);
-
-        fs::remove_file(&legacy).unwrap();
-        let _old = UnixListener::bind(&legacy).unwrap(); // socket de un daemon viejo
-        link_legacy_socket(&legacy, &target);
-        assert_eq!(fs::read_link(&legacy).unwrap(), target);
-
-        fs::remove_file(&legacy).unwrap();
-        fs::write(&legacy, "dato").unwrap();
-        link_legacy_socket(&legacy, &target);
-        assert_eq!(fs::read_to_string(&legacy).unwrap(), "dato");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
     fn zombie_children() -> usize {
         let me = std::process::id().to_string();
         fs::read_dir("/proc")
@@ -909,8 +862,8 @@ mod tests {
 #[cfg(test)]
 mod fs_tests {
     use super::*;
-    use rog_g614::input::evdev::KEY_PROG4;
-    use rog_g614::sysfs::set_sys_root;
+    use rogd::input::evdev::KEY_PROG4;
+    use rogd::sysfs::set_sys_root;
     use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;

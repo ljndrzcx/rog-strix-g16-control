@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::caps::Capabilities;
 use crate::hid::aura::{AuraMode, AuraSpeed, AuraZone, Rgb};
-use crate::protocol::{client, Command, DEFAULT_SOCKET, LEGACY_SOCKET};
+use crate::protocol::{client, Command, DEFAULT_SOCKET};
 use crate::sysfs::profile::PlatformProfile;
 use crate::sysfs::battery::BatteryPower;
 use crate::sysfs::{armoury, battery, fans, profile, sys_path, BoardInfo};
@@ -82,7 +82,7 @@ pub enum AuraTarget {
     Led(usize), // 0..8
 }
 
-/// Formato 100% compatible con `~/.config/rog-g614/rgb_presets.json`.
+/// Formato 100% compatible con `~/.config/rogd/rgb_presets.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RgbPreset {
     pub kind: String, // "aura" | "leds8" | "lamparray"
@@ -374,7 +374,7 @@ impl AppState {
     }
 
     pub fn refresh_telemetry(&mut self) {
-        self.daemon_online = sys_path(DEFAULT_SOCKET).exists() || sys_path(LEGACY_SOCKET).exists();
+        self.daemon_online = sys_path(DEFAULT_SOCKET).exists();
         if let Ok(p) = profile::read_profile() {
             self.active_profile = p.as_str().to_string();
         }
@@ -627,7 +627,7 @@ pub fn parse_active_rule(resp: &str) -> Option<String> {
 
 pub fn default_presets_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".config/rog-g614/rgb_presets.json")
+    PathBuf::from(home).join(".config/rogd/rgb_presets.json")
 }
 
 pub fn load_presets(path: &Path) -> [Option<RgbPreset>; 3] {
@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn roundtrips_rgb_presets_json() {
-        let tmp = std::env::temp_dir().join("rog_g614_tui_presets_test.json");
+        let tmp = std::env::temp_dir().join("rogd_tui_presets_test.json");
         let slots: [Option<RgbPreset>; 3] = [
             Some(RgbPreset {
                 kind: "leds8".into(),
@@ -769,7 +769,7 @@ mod tests {
         );
 
         let path = default_presets_path();
-        assert!(path.ends_with(".config/rog-g614/rgb_presets.json"));
+        assert!(path.ends_with(".config/rogd/rgb_presets.json"));
     }
 
     #[test]
@@ -785,7 +785,7 @@ mod tests {
         app.caps = full_caps();
         app.apply_caps();
         app.cmd_runner = mock_ok;
-        let tmp = std::env::temp_dir().join("rog_g614_tui_state_save_test.json");
+        let tmp = std::env::temp_dir().join("rogd_tui_state_save_test.json");
         app.presets_path = tmp.clone();
 
         // run_cmd Ok & Err

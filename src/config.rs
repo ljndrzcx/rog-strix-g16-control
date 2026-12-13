@@ -62,7 +62,7 @@ impl Default for Config {
         Self {
             socket_path: "/run/rogd.sock".into(),
             socket_group: "wheel".into(),
-            state_path: "/var/lib/rog-g614/state.json".into(),
+            state_path: "/var/lib/rogd/state.json".into(),
             ac_profile: Some(PlatformProfile::Performance),
             bat_profile: Some(PlatformProfile::Quiet),
             charge_limit: Some(80),
@@ -375,7 +375,7 @@ mod load_tests {
         let d = Config::default();
         assert_eq!(c.socket_path, "/run/rogd.sock");
         assert_eq!(c.socket_group, "wheel");
-        assert_eq!(c.state_path, "/var/lib/rog-g614/state.json");
+        assert_eq!(c.state_path, "/var/lib/rogd/state.json");
         assert_eq!((c.ac_profile, c.bat_profile), (Some(PlatformProfile::Performance), Some(PlatformProfile::Quiet)));
         assert_eq!(c.charge_limit, Some(80));
         assert!(c.remap_copilot_to_rctrl);

@@ -765,8 +765,8 @@ fn handle_client(
     let cmd = match String::from_utf8(line).map_err(|_| "La petición no es UTF-8 válido".to_string()).and_then(|l| Command::parse(&l)) {
         Ok(cmd) => cmd,
         Err(err) => {
-            // No se registra el texto recibido: lo controla el cliente.
-            eprintln!("[rogd] {who} petición rechazada: {err}");
+            // El error puede citar texto del cliente: va escapado (`{:?}`) y recortado, como `cmd=` abajo.
+            eprintln!("[rogd] {who} petición rechazada: {:?}", err.chars().take(120).collect::<String>());
             let _ = stream.write_all(format!("ERR\n{err}\n").as_bytes());
             return;
         }

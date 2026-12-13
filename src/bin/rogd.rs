@@ -60,6 +60,10 @@ fn peer_cred(stream: &UnixStream) -> Option<(i32, u32)> {
 struct PersistedState {
     last_brightness_cmd: Option<String>,
     last_aura_cmd: Option<String>,
+    /// Último `battery limit N` pedido por un cliente; manda sobre `charge_limit` de la config al restaurar.
+    /// `default`: los state.json anteriores no tienen este campo.
+    #[serde(default)]
+    charge_limit: Option<u8>,
 }
 
 impl PersistedState {
@@ -277,14 +281,15 @@ fn restore_hardware_state(
     persisted: &Mutex<PersistedState>,
     kbd_brightness: &AtomicU8,
 ) {
-    if let Some(limit) = cfg.charge_limit {
+    let state = persisted.lock().map(|g| g.clone()).unwrap_or_default();
+
+    // El límite que el usuario puso con el daemon en marcha gana al de la config.
+    if let Some(limit) = state.charge_limit.or(cfg.charge_limit) {
         if let Err(e) = battery::set_charge_limit(limit) {
             eprintln!("[rogd] Aviso: no se pudo aplicar charge_limit={limit}: {e}");
         }
     }
     let _ = fans::enable_custom_curves();
-
-    let state = persisted.lock().map(|g| g.clone()).unwrap_or_default();
 
     if let Some(cmd) = state.last_brightness_cmd.as_deref().and_then(saved_command) {
         if cmd.execute().is_ok() {
@@ -701,6 +706,11 @@ fn handle_client(
                     match slot {
                         PersistSlot::Brightness => st.last_brightness_cmd = Some(cmd.to_string()),
                         PersistSlot::Aura => st.last_aura_cmd = Some(cmd.to_string()),
+                        PersistSlot::ChargeLimit => {
+                            if let Command::BatteryLimit(v) = cmd {
+                                st.charge_limit = Some(v);
+                            }
+                        }
                     }
                     st.save(Path::new(&cfg.state_path));
                 }
@@ -928,11 +938,15 @@ mod fs_tests {
         let r = Root::new();
         let p = r.p("/a/b/state.json");
         assert!(PersistedState::load(&p).last_aura_cmd.is_none());
-        let s = PersistedState { last_brightness_cmd: Some("aura brightness 1".into()), last_aura_cmd: Some("aura color ff0000".into()) };
+        let s = PersistedState { last_brightness_cmd: Some("aura brightness 1".into()), last_aura_cmd: Some("aura color ff0000".into()), ..Default::default() };
         s.save(&p);
         let l = PersistedState::load(&p);
         assert_eq!(l.last_brightness_cmd.as_deref(), Some("aura brightness 1"));
         assert_eq!(l.last_aura_cmd.as_deref(), Some("aura color ff0000"));
+        // Un state.json de antes de `charge_limit` se sigue leyendo entero.
+        fs::write(&p, r#"{"last_brightness_cmd":null,"last_aura_cmd":"aura color 00ff00"}"#).unwrap();
+        let old = PersistedState::load(&p);
+        assert_eq!((old.last_aura_cmd.as_deref(), old.charge_limit), (Some("aura color 00ff00"), None));
         r.w("/a/b/state.json", "{roto");
         assert!(PersistedState::load(&p).last_brightness_cmd.is_none());
     }
@@ -996,14 +1010,14 @@ mod fs_tests {
         assert_eq!(r.r(LIMIT), "70\n");
 
         // Lo guardado se reaplica si parsea; lo inválido se ignora sin abortar el resto.
-        let bad = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set 7".into()), last_aura_cmd: Some("profile set quiet".into()) });
+        let bad = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set 7".into()), last_aura_cmd: Some("profile set quiet".into()), ..Default::default() });
         restore_hardware_state(&Config { charge_limit: None, ..cfg(&r) }, &bad, &br);
         assert_eq!((br.load(Ordering::Relaxed), r.r(PROFILE)), (0, "quiet\n".into()));
-        let ok = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set performance".into()), last_aura_cmd: None });
+        let ok = Mutex::new(PersistedState { last_brightness_cmd: Some("profile set performance".into()), last_aura_cmd: None, ..Default::default() });
         restore_hardware_state(&cfg(&r), &ok, &br);
         assert_eq!(r.r(PROFILE), "performance\n");
         // Solo `aura brightness N` fija el brillo: antes `battery limit 60` lo dejaba en 3 por su tercer token.
-        let ok2 = Mutex::new(PersistedState { last_brightness_cmd: Some("battery limit 60".into()), last_aura_cmd: Some("profile set quiet".into()) });
+        let ok2 = Mutex::new(PersistedState { last_brightness_cmd: Some("battery limit 60".into()), last_aura_cmd: Some("profile set quiet".into()), ..Default::default() });
         restore_hardware_state(&cfg(&r), &ok2, &br);
         assert_eq!((br.load(Ordering::Relaxed), r.r(LIMIT), r.r(PROFILE)), (0, "60\n".into(), "quiet\n".into()));
     }
@@ -1247,6 +1261,10 @@ mod fs_tests {
         assert!(s.lock().unwrap().last_aura_cmd.is_none());
         assert_eq!(talk("battery limit 66\n", &c, &last, &s, &br), "OK\nLímite de carga ajustado a 66%\n");
         assert_eq!(*last.lock().unwrap(), Some(profile::PlatformProfile::Quiet));
+        // El límite pedido en caliente se guarda y sobrevive a `restore` (antes volvía al 75 de la config).
+        assert_eq!(s.lock().unwrap().charge_limit, Some(66));
+        assert_eq!(talk("restore\n", &c, &last, &s, &br), "OK\nEstado restaurado (batería, curvas y RGB)\n");
+        assert_eq!(r.r(LIMIT), "66\n");
         assert_eq!(talk("", &c, &last, &s, &br), "ERR\nComando vacío\n");
         assert_eq!(talk("aura color ff0000 breath\n", &c, &last, &s, &br), "ERR\nModo Aura inválido 'breath'\n");
         assert_eq!(talk("restore ya\n", &c, &last, &s, &br), "ERR\nSobran argumentos: 'ya'\n");

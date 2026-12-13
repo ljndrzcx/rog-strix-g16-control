@@ -32,6 +32,8 @@ impl MuxMode {
 pub enum PersistSlot {
     Brightness,
     Aura,
+    /// `battery limit N`: overrides the config's `charge_limit` on every restore.
+    ChargeLimit,
 }
 
 /// Comando del protocolo del daemon. El texto se parsea una sola vez aquí; `Display` da la forma canónica
@@ -206,6 +208,7 @@ impl Command {
         match self {
             Self::AuraBrightness(_) => Some(PersistSlot::Brightness),
             Self::AuraColor { .. } | Self::AuraLampArray { .. } | Self::AuraLeds(_) => Some(PersistSlot::Aura),
+            Self::BatteryLimit(_) => Some(PersistSlot::ChargeLimit),
             _ => None,
         }
     }
@@ -480,10 +483,11 @@ mod tests {
     fn persist_slots() {
         let slot = |line: &str| Command::parse(line).unwrap().persist_slot();
         assert_eq!(slot("aura brightness 2"), Some(PersistSlot::Brightness));
+        assert_eq!(slot("battery limit 60"), Some(PersistSlot::ChargeLimit));
         for line in ["aura color ff0000", "aura lamparray ff0000", "aura leds 0:ff0000"] {
             assert_eq!(slot(line), Some(PersistSlot::Aura), "{line}");
         }
-        for line in ["aura autonomous on", "profile set quiet", "fan auto", "status", "restore", "battery limit 80"] {
+        for line in ["aura autonomous on", "profile set quiet", "fan auto", "status", "restore"] {
             assert_eq!(slot(line), None, "{line}");
         }
     }

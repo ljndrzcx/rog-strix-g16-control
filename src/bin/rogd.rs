@@ -89,18 +89,40 @@ fn reenable_curves(persisted: &Mutex<PersistedState>) {
 
 impl PersistedState {
     fn load(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => {
+                eprintln!("[rogd] Aviso: no se pudo leer {}: {e}; se parte de un estado vacío", path.display());
+                return Self::default();
+            }
+        };
+        serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("[rogd] Aviso: {} inválido ({e}); se parte de un estado vacío", path.display());
+            Self::default()
+        })
     }
 
+    /// Escritura atómica (temporal + `rename`): un corte a mitad deja el archivo viejo, no uno vacío.
+    /// Si el contenido no cambió no se toca el disco.
     fn save(&self, path: &Path) {
+        let Ok(json) = serde_json::to_string_pretty(self) else { return };
+        if fs::read_to_string(path).is_ok_and(|old| old == json) {
+            return;
+        }
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = Path::new(&tmp);
+        let written = File::create(tmp).and_then(|mut f| {
+            f.write_all(json.as_bytes())?;
+            f.sync_all()
+        });
+        if let Err(e) = written.and_then(|()| fs::rename(tmp, path)) {
+            let _ = fs::remove_file(tmp);
+            eprintln!("[rogd] Aviso: no se pudo guardar {}: {e}", path.display());
         }
     }
 }
@@ -683,6 +705,20 @@ fn read_line_capped(stream: &UnixStream) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Al arrastrar un color la TUI manda ~15 comandos Aura por segundo: se registra uno cada 2 s como mucho.
+fn aura_log_throttled(cmd: &Command, now: Instant) -> bool {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if cmd.persist_slot() != Some(PersistSlot::Aura) {
+        return false;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(2)) {
+        return true;
+    }
+    *last = Some(now);
+    false
+}
+
 fn handle_client(
     mut stream: UnixStream,
     cfg: &Config,
@@ -718,7 +754,7 @@ fn handle_client(
     };
     // `aura leds` basta por nombre (puede ser larga); `{:?}` escapa control y el recorte acota `power set <attr>`.
     let label = if matches!(cmd, Command::AuraLeds(_)) { "aura leds".to_string() } else { cmd.to_string() };
-    if !cmd.is_query() {
+    if !cmd.is_query() && !aura_log_throttled(&cmd, Instant::now()) {
         eprintln!("[rogd] {who} cmd={:?}", label.chars().take(120).collect::<String>());
     }
 
@@ -987,6 +1023,12 @@ mod fs_tests {
         let l = PersistedState::load(&p);
         assert_eq!(l.last_brightness_cmd.as_deref(), Some("aura brightness 1"));
         assert_eq!(l.last_aura_cmd.as_deref(), Some("aura color ff0000"));
+        // Sin cambios no se reescribe; la escritura no deja el temporal.
+        let before = fs::metadata(&p).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.save(&p);
+        assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), before);
+        assert!(!r.p("/a/b/state.json.tmp").exists());
         // Un state.json de antes de `charge_limit` se sigue leyendo entero.
         fs::write(&p, r#"{"last_brightness_cmd":null,"last_aura_cmd":"aura color 00ff00"}"#).unwrap();
         let old = PersistedState::load(&p);
@@ -1018,6 +1060,16 @@ mod fs_tests {
         fs::set_permissions(r.p("/sock"), fs::Permissions::from_mode(0o644)).unwrap();
         configure_socket_permissions(&r.p("/sock"), "missing");
         assert_eq!(fs::metadata(r.p("/sock")).unwrap().mode() & 0o777, 0o660);
+    }
+
+    #[test]
+    fn aura_commands_are_logged_at_most_every_two_seconds() {
+        let aura = Command::parse("aura color 112233").unwrap();
+        let t0 = Instant::now() + Duration::from_secs(3600); // lejos de otros tests que comparten el estático
+        assert!(!aura_log_throttled(&aura, t0));
+        assert!(aura_log_throttled(&aura, t0 + Duration::from_millis(500)));
+        assert!(!aura_log_throttled(&Command::parse("profile set quiet").unwrap(), t0 + Duration::from_millis(600)));
+        assert!(!aura_log_throttled(&aura, t0 + Duration::from_secs(3)));
     }
 
     #[test]

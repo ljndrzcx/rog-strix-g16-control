@@ -1,12 +1,43 @@
 # rog-strix-g16-control
 
-Controlador ligero, CLI y TUI **100% en Rust (`ratatui`)** hecho a medida para el **ASUS ROG Strix G16 (`G614PR`)** en Linux/NixOS, como reemplazo de `asusd`/`asusctl`.
+Daemon, CLI y TUI en Rust para controlar un ASUS ROG Strix G16 (`G614PR`) en Linux. Lo escribí como reemplazo de `asusd`/`asusctl` para mi propio equipo con NixOS.
 
-- `rog-g614d`: daemon (perfiles AC/batería, ventiladores, límites de potencia, Aura RGB `0x5a/0x5d`, LampArray `0x59` de 8 LEDs, teclas M4/M5 y Copilot → `Right Ctrl`).
-- `rogctl`: CLI que habla con el daemon por `/run/rog-g614d.sock` (también acepta `rogctl tui`).
-- `rog-tui`: interfaz terminal `ratatui` con telemetría en vivo, RGB en tiempo real (Aura + 8 LEDs TrueColor + 3 presets en `~/.config/rog-g614/rgb_presets.json`), sliders de potencia/batería/MUX y gráfica Braille de curvas de ventilador.
+![rog-tui: pestaña Aura y 8 LEDs](docs/img/rog-aura.png)
 
-## Uso rápido
+## Qué incluye
+
+- **`rog-g614d`**: daemon que corre como root. Maneja perfiles de energía (cambia solo al conectar o desconectar el cargador), límite de carga, ventiladores, límites de potencia, Aura RGB, los 8 LEDs del teclado y la barra de luz, y las teclas M4, M5 y Copilot.
+- **`rogctl`**: CLI que habla con el daemon por `/run/rog-g614d.sock`.
+- **`rog-tui`**: interfaz de terminal (`ratatui`) con telemetría, control RGB, potencia/GPU y curvas de ventilador.
+
+![rog-tui: curva de ventilador](docs/img/rog-fans.png)
+
+## Requisitos y limitaciones
+
+- Probado solo en un `G614PR`. Otros modelos ROG pueden usar códigos HID distintos.
+- No puede convivir con `asusd`: hay que detenerlo antes de iniciar el daemon.
+- Necesita el módulo `uinput` para remapear teclas.
+- El socket tiene permisos `0660` y solo pueden usarlo root y el grupo configurado (por defecto `wheel`).
+
+## Uso
+
+### Con NixOS (flake)
+
+```nix
+# flake.nix
+inputs.rog-g614.url = "github:shwk1/rog-strix-g16-control";
+
+# configuration.nix
+imports = [ inputs.rog-g614.nixosModules.default ];
+services.rog-g614 = {
+  enable = true;
+  acProfile = "balanced";
+  batteryProfile = "quiet";
+  chargeLimit = 80;
+};
+```
+
+### Manual
 
 ```bash
 cargo build --release
@@ -14,18 +45,26 @@ sudo systemctl stop asusd
 sudo modprobe uinput
 sudo ./target/release/rog-g614d --config ./config.example.toml
 
-# En otra terminal (sin sudo):
+# en otra terminal, sin sudo
 ./target/release/rog-tui
-# o:
 ./target/release/rogctl status
 ```
 
-## Atajos en `rog-tui`
+La configuración de ejemplo está en [`config.example.toml`](config.example.toml).
 
-- `Tab` / `F1`–`F3`: cambiar pestaña (*Aura & 8 LEDs* · *Potencia & GPU* · *Curvas Fan*)
-- `1` / `2` / `3`: perfil Silencioso / Balanceado / Turbo
-- `↑` `↓` `←` `→` (`Shift` paso rápido): navegar y ajustar sliders (RGB en tiempo real)
-- `s`: guardar preset RGB en el slot seleccionado (`1–3`) · `Enter`: aplicar / cargar · `m`: aplicar 8 LEDs · `f`: cambiar ventilador · `r`: restaurar Auto (EC) · `q`: salir
+## Atajos de `rog-tui`
+
+| Tecla | Acción |
+| :--- | :--- |
+| `Tab`, `F1`–`F3` | Cambiar de pestaña (Aura y LEDs · Potencia y GPU · Curvas de ventilador) |
+| `1` `2` `3` | Perfil silencioso, balanceado o turbo |
+| Flechas (`Shift` = paso grande) | Navegar y ajustar valores |
+| `Enter` | Aplicar o cargar |
+| `s` | Guardar preset RGB en el slot seleccionado |
+| `m` | Aplicar los 8 LEDs |
+| `f` | Cambiar de ventilador |
+| `r` | Volver al control automático del EC |
+| `q` | Salir |
 
 ---
 

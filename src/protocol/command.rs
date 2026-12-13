@@ -221,6 +221,12 @@ impl Command {
 
     /// Aplica el comando al hardware (lo comparten el daemon y el modo directo de `rogctl`).
     pub fn execute(&self) -> Result<String, String> {
+        self.execute_with(true)
+    }
+
+    /// Como `execute`. `reenable_curves=false` deja `pwmN_enable` como esté tras `profile next|set`:
+    /// el daemon lo usa mientras la usuaria tenga elegido `fan auto`.
+    pub fn execute_with(&self, reenable_curves: bool) -> Result<String, String> {
         // Un nodo ausente en sysfs/hidraw casi siempre es hardware que este modelo no tiene.
         let e = |err: std::io::Error| match err.kind() {
             std::io::ErrorKind::NotFound => format!("not supported on this machine ({err})"),
@@ -234,12 +240,16 @@ impl Command {
             Self::ProfileGet => profile::read_profile().map(|p| p.as_str().to_string()).map_err(e),
             Self::ProfileNext => {
                 let p = profile::cycle_profile().map_err(e)?;
-                let _ = fans::enable_custom_curves();
+                if reenable_curves {
+                    let _ = fans::enable_custom_curves();
+                }
                 Ok(format!("Perfil cambiado a: {}", p.as_str()))
             }
             Self::ProfileSet(p) => {
                 profile::set_profile(*p).map_err(e)?;
-                let _ = fans::enable_custom_curves();
+                if reenable_curves {
+                    let _ = fans::enable_custom_curves();
+                }
                 Ok(format!("Perfil aplicado: {}", p.as_str()))
             }
             Self::BatteryLimit(v) => {

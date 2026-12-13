@@ -82,9 +82,13 @@ fn hw_lock() -> std::sync::MutexGuard<'static, ()> {
 
 /// Reactiva las curvas propias tras un cambio de perfil o cargador, salvo que la usuaria eligiera `fan auto`.
 fn reenable_curves(persisted: &Mutex<PersistedState>) {
-    if !persisted.lock().map(|g| g.fans_auto).unwrap_or(false) {
+    if !fans_auto(persisted) {
         let _ = fans::enable_custom_curves();
     }
+}
+
+fn fans_auto(persisted: &Mutex<PersistedState>) -> bool {
+    persisted.lock().map(|g| g.fans_auto).unwrap_or(false)
 }
 
 impl PersistedState {
@@ -548,7 +552,7 @@ impl RuleEngine {
             // Por flanco: solo al pasar a ganar. Tras un cambio de cargador se reaplica porque el perfil AC/batería la pisó.
             Some(i) if prev != win || ac_changed => {
                 if let Some(rule) = cfg.rules.get(i) {
-                    apply_rule(rule, last_profile);
+                    apply_rule(rule, last_profile, persisted);
                 }
             }
             None if prev.is_some() => {
@@ -565,10 +569,11 @@ impl RuleEngine {
 
 /// Ejecuta las acciones de una regla; un fallo se registra y no corta las demás. No se persisten:
 /// al desactivarse, `restore_hardware_state` devuelve el RGB guardado por la usuaria.
-fn apply_rule(rule: &Rule, last_profile: &Mutex<Option<profile::PlatformProfile>>) {
+fn apply_rule(rule: &Rule, last_profile: &Mutex<Option<profile::PlatformProfile>>, persisted: &Mutex<PersistedState>) {
     let _hw = hw_lock();
+    let curves = !fans_auto(persisted);
     for cmd in &rule.actions {
-        if let Err(e) = cmd.execute() {
+        if let Err(e) = cmd.execute_with(curves) {
             eprintln!("[rogd] Aviso: regla '{}': falló '{cmd}': {e}", rule.name);
         }
     }
@@ -795,7 +800,7 @@ fn handle_client(
 
     let result = {
         let _hw = hw_lock();
-        cmd.execute()
+        cmd.execute_with(!fans_auto(persisted))
     };
     let reply = match result {
         Ok(out) => {
@@ -1136,6 +1141,10 @@ mod fs_tests {
         assert!(fans_auto.lock().unwrap().fans_auto);
         assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "2\n");
         apply_power_profile(&c, Some(true), &last, &fans_auto);
+        assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "2\n");
+        // La reproducción de la auditoría: `profile next` por el socket tampoco las reactiva.
+        assert!(talk("profile next\n", &c, &last, &fans_auto, &br).starts_with("OK\n"));
+        assert!(talk("profile set quiet\n", &c, &last, &fans_auto, &br).starts_with("OK\n"));
         assert_eq!(r.r(&format!("{CURVE}/pwm1_enable")), "2\n");
         r.w(&format!("{CURVE}/pwm1_enable"), "1\n");
         restore_hardware_state(&c, &fans_auto, &br);

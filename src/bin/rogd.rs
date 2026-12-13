@@ -258,9 +258,8 @@ fn main() {
                         if let Err(e) = run_hotkey_listener(&path, &cfg_c, &br_c, &lp_c, &st_c) {
                             eprintln!("[rogd] Hotkey listener desconectado en {}: {e}", path.display());
                         }
-                        if let Ok(mut guard) = act_c.lock() {
-                            guard.retain(|x| x != &p_str);
-                        }
+                        // Como arriba: con el mutex envenenado igual hay que sacarlo, o nunca se vuelve a vigilar.
+                        act_c.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x != &p_str);
                     });
                 }
             }

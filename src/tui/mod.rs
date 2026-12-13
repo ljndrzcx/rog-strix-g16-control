@@ -147,7 +147,7 @@ fn handle_aura_key(app: &mut AppState, key: KeyEvent) {
             app.aura_row = (app.aura_row + 1) % 10;
         }
         KeyCode::Left | KeyCode::Char('h') => adjust_aura_row(app, -1, -rgb_step),
-        KeyCode::Right | KeyCode::Char('l') if app.aura_row != 10 => {
+        KeyCode::Right | KeyCode::Char('l') => {
             if key.code == KeyCode::Char('l') {
                 // 'l' applies a solid LampArray directly
                 let [r, g, b] = app.global_rgb;
@@ -261,14 +261,20 @@ fn handle_power_key(app: &mut AppState, key: KeyEvent) {
                 app.run_cmd(&cmd);
             }
             6 => {
-                app.panel_overdrive = !app.panel_overdrive;
-                let v = if app.panel_overdrive { 1 } else { 0 };
-                app.run_cmd(&Command::PowerSet { attr: "panel_overdrive".into(), value: v });
+                // Se cambia en pantalla solo si el daemon lo aplicó: `refresh_telemetry` no relee este atributo.
+                let on = !app.panel_overdrive;
+                app.run_cmd(&Command::PowerSet { attr: "panel_overdrive".into(), value: i32::from(on) });
+                if !app.status_is_err {
+                    app.panel_overdrive = on;
+                }
             }
             7 => {
-                app.boot_sound = !app.boot_sound;
-                let v = if app.boot_sound { 1 } else { 0 };
-                app.run_cmd(&Command::PowerSet { attr: "boot_sound".into(), value: v });
+                // Se cambia en pantalla solo si el daemon lo aplicó: `refresh_telemetry` no relee este atributo.
+                let on = !app.boot_sound;
+                app.run_cmd(&Command::PowerSet { attr: "boot_sound".into(), value: i32::from(on) });
+                if !app.status_is_err {
+                    app.boot_sound = on;
+                }
             }
             8 => {
                 let mode = if app.gpu_mux_hybrid { MuxMode::Hybrid } else { MuxMode::Dedicated };
@@ -591,6 +597,15 @@ mod tests {
         key(&mut a, KeyCode::Enter);
         key(&mut a, KeyCode::Enter);
         assert_eq!(sent(), ["power set boot_sound 0", "power set boot_sound 1"]);
+        // Si el daemon responde ERR el interruptor no cambia en pantalla.
+        a.cmd_runner = |_| Err("read-only".into());
+        for (row, before) in [(6, a.panel_overdrive), (7, a.boot_sound)] {
+            a.power_row = row;
+            key(&mut a, KeyCode::Enter);
+            assert!(a.status_is_err);
+            assert_eq!(if row == 6 { a.panel_overdrive } else { a.boot_sound }, before, "row {row}");
+        }
+        a.cmd_runner = record;
 
         a.power_row = 8;
         a.gpu_mux_hybrid = false;

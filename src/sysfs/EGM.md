@@ -14,7 +14,7 @@ The `sysfs` module is the only layer in `rogd` that reads and writes kernel attr
 - `[mod.rs:write_value]` `pub fn write_value(path, value) -> io::Result<()>`: writes `value` plus a trailing newline.
 - `[mod.rs:BoardInfo]` `pub struct BoardInfo { product_name, board_name, bios_version }` and `[mod.rs:BoardInfo::read]`: read DMI strings.
 - `[armoury.rs:ArmouryAttr]` `pub struct` with `name`, `current`, `min`, `max`, `possible`, `read_only`.
-- `[armoury.rs:attr_dir]` `pub fn attr_dir(name) -> PathBuf`: directory of one armoury attribute.
+- `[armoury.rs:attr_dir]` `pub fn attr_dir(name) -> io::Result<PathBuf>`: directory of one armoury attribute. It rejects an empty name or one with characters other than ASCII letters, digits and `_` (`InvalidInput`), so no caller can build a path outside the armoury root `[armoury.rs:check_name]`.
 - `[armoury.rs:read_attr]` `pub fn read_attr(name) -> io::Result<ArmouryAttr>`: reads an attribute under the armoury root.
 - `[armoury.rs:read_attr_from]` `pub fn read_attr_from(root, name) -> io::Result<ArmouryAttr>`: same, with an explicit root.
 - `[armoury.rs:validate_attr_value]` `pub fn validate_attr_value(attr, value) -> Result<(), String>`: checks a value against read-only, `possible`, `min` and `max`.
@@ -61,7 +61,7 @@ The `sysfs` module is the only layer in `rogd` that reads and writes kernel attr
 - `read_trimmed` strips whitespace on both ends; `write_value` always appends `\n` `[mod.rs:read_trimmed]` `[mod.rs:write_value]`.
 - `BoardInfo::read` substitutes `"unknown"` for any unreadable DMI field `[mod.rs:BoardInfo::read]`.
 - Armoury root is `/sys/class/firmware-attributes/asus-armoury/attributes` `[armoury.rs:ARMOURY_ROOT]`.
-- Armoury attribute names must be non-empty and contain only ASCII alphanumerics or `_`; others return `InvalidInput`. This stops names like `../..` from leaving the root `[armoury.rs:read_attr_from]`.
+- Armoury attribute names must be non-empty and contain only ASCII alphanumerics or `_`; others return `InvalidInput`. This stops names like `../..` from leaving the root. The check lives in `check_name`, used by both `read_attr_from` and `attr_dir` `[armoury.rs:check_name]` `[armoury.rs:read_attr_from]` `[armoury.rs:attr_dir]`.
 - `current_value` must parse as `i32`, otherwise `InvalidData`. `min_value`, `max_value` and `possible_values` are optional and silently become `None` when unreadable or unparsable. `possible_values` is split on `;`, unparsable items are dropped, and an empty result becomes `None` `[armoury.rs:read_attr_from]`.
 - `read_only` is true when `current_value` has no write bit (`mode & 0o222 == 0`); a failed metadata call gives `false` `[armoury.rs:read_attr_from]`.
 - `validate_attr_value` checks in this order: read-only, membership in `possible`, `>= min`, `<= max`. Absent bounds are not checked `[armoury.rs:validate_attr_value]`.
@@ -72,7 +72,7 @@ The `sysfs` module is the only layer in `rogd` that reads and writes kernel attr
 - `set_charge_limit` accepts only 40..=100 and returns `InvalidInput` otherwise, before any write `[battery.rs:set_charge_limit]`.
 - `charge_limit_path` returns `None` when the threshold file does not exist `[battery.rs:charge_limit_path]`.
 - `read_status` never fails: unreadable `status` becomes `"unknown"`, other fields become `None` `[battery.rs:read_status]`. `is_ac_online` is true only when the file content is `1` `[battery.rs:is_ac_online]`.
-- `read_power` uses `power_now`, or else `current_now * voltage_now / 1_000_000`; values are taken as absolute value; it returns `None` when neither source is readable. `minutes_left` is set only when `status == "Discharging"` and the rate is above 0, and is capped at `u32::MAX` `[battery.rs:read_power]`.
+- `read_power` uses `power_now`, or else `current_now * voltage_now / 1_000_000`; values are taken as absolute value; it returns `None` when neither source is readable. `minutes_left` is `stock * 60 / rate`, where stock and rate are `energy_now` and `power_now`, or `charge_now` and `current_now` when `power_now` is missing; it is set only when `status == "Discharging"` and the rate is above 0, and is capped at `u32::MAX`. `charging` is true only when `status == "Charging"` `[battery.rs:read_power]`.
 - `FanChannel` numeric values are fixed: Cpu=1, Gpu=2, Mid=3 `[fans.rs:FanChannel]`. `from_str` is case-insensitive and rejects anything else `[fans.rs:FanChannel::from_str]`.
 - A fan curve has exactly 8 points `[fans.rs:FanCurve]` `[fans.rs:parse_curve_spec]`. Spec items are comma-separated, empty items are dropped, and any count other than 8 is an error `[fans.rs:parse_curve_spec]`.
 - Each curve point must be `temp:pct`; temperature is `u8` in 20..=110; temperatures must be non-decreasing (equal values are allowed); percent is `u8` 0..=100, with an optional trailing `%` `[fans.rs:parse_curve_spec]`.
@@ -85,16 +85,16 @@ The `sysfs` module is the only layer in `rogd` that reads and writes kernel attr
 - Profile files are `/sys/firmware/acpi/platform_profile` and `/sys/firmware/acpi/platform_profile_choices` `[profile.rs:PROFILE_PATH]` `[profile.rs:CHOICES_PATH]`.
 - Accepted profile names (trimmed, case-insensitive): `quiet`/`silent`, `balanced`, `performance`/`turbo`. Written names are always `quiet`, `balanced` or `performance` `[profile.rs:PlatformProfile::from_str]` `[profile.rs:PlatformProfile::as_str]`.
 - Profile cycle order is Quiet -> Balanced -> Performance -> Quiet `[profile.rs:PlatformProfile::next]`. If the current profile cannot be read, `cycle_profile` starts from Balanced (result: Performance) `[profile.rs:cycle_profile]`.
-- `read_profile` returns `InvalidData` for an unknown profile string; `read_choices` returns an empty list when the file is unreadable `[profile.rs:read_profile]` `[profile.rs:read_choices]`.
+- `read_profile` returns `InvalidData` for an unknown profile string; `read_choices` splits the file on whitespace and returns an empty list when it is unreadable `[profile.rs:read_profile]` `[profile.rs:read_choices]`.
 - `set_profile` does not check the value against `read_choices` `[profile.rs:set_profile]`.
 
 ## Side Effects
 - Reads from `/sys/class/dmi/id/{product_name,board_name,bios_version}` `[mod.rs:BoardInfo::read]`.
 - Reads and writes `/sys/class/firmware-attributes/asus-armoury/attributes/<name>/current_value`; reads `min_value`, `max_value`, `possible_values`, file metadata, and the directory listing and `pending_reboot` `[armoury.rs:read_attr_from]` `[armoury.rs:write_attr]` `[armoury.rs:pending_reboot]` `[armoury.rs:read_all]`. A write goes to firmware/EC.
 - Lists `/sys/class/power_supply`, reads `type`, `scope`, `capacity`, `status`, `charge_control_end_threshold`, `online`, `power_now`, `energy_now`, `current_now`, `voltage_now`, `charge_now`; writes `charge_control_end_threshold` `[battery.rs:find_supply]` `[battery.rs:read_status]` `[battery.rs:read_power]` `[battery.rs:set_charge_limit]`.
-- Lists `/sys/class/hwmon` and reads `name` in each entry on every `find_hwmon` call (no caching) `[fans.rs:find_hwmon]`. Reads `fanN_input`, `fanN_label`, `temp1_input`, and the `pwmN_*` curve files `[fans.rs:read_fan_rpms]` `[fans.rs:read_cpu_temp_c]` `[fans.rs:read_fan_curve_from]`.
+- Lists `/sys/class/hwmon` and reads `name` in each entry on every `find_hwmon` call (no caching); it returns the first match in directory order, which is unsorted, so with two hwmons of the same name the result depends on the filesystem `[fans.rs:find_hwmon]`. Reads `fanN_input`, `fanN_label`, `temp1_input`, and the `pwmN_*` curve files `[fans.rs:read_fan_rpms]` `[fans.rs:read_cpu_temp_c]` `[fans.rs:read_fan_curve_from]`.
 - Writes `pwmN_auto_pointI_temp`, `pwmN_auto_pointI_pwm` and `pwmN_enable` in the `asus_custom_fan_curve` hwmon `[fans.rs:write_fan_curve]` `[fans.rs:set_all_enable]`. A write stops at the first error, so a curve may be partly written `[fans.rs:write_fan_curve]`.
-- Reads and writes `/sys/firmware/acpi/platform_profile`; reads `platform_profile_choices` `[profile.rs:read_profile]` `[profile.rs:set_profile]` `[profile.rs:read_choices]`. `cycle_profile` does a read followed by a write, with no lock between them `[profile.rs:cycle_profile]`.
+- Reads and writes `/sys/firmware/acpi/platform_profile`; reads `platform_profile_choices` `[profile.rs:read_profile]` `[profile.rs:set_profile]` `[profile.rs:read_choices]`. `cycle_profile` does a read followed by a write, with no lock between them in this module; inside `rogd` the daemon's hardware lock serializes it `[profile.rs:cycle_profile]`.
 - Global state: a process-wide `OnceLock<PathBuf>` root and a `thread_local` `RefCell<Option<PathBuf>>` root `[mod.rs:PROCESS_ROOT]` `[mod.rs:SYS_ROOT]`. `set_process_root` also calls `fs::canonicalize` on the given directory `[mod.rs:set_process_root]`.
 - No locks, sleeps, environment variables, `/proc` or `/dev` access in these files (`/dev` and `/etc` are only mentioned in the `sys_path` doc comment `[mod.rs:sys_path]`).
 

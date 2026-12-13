@@ -8,3 +8,11 @@ __pycache__/
 # Coordinación interna entre agentes (no va al repo público)
 gates.md
 .briefs/
+
+# Secretos y registros
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.log

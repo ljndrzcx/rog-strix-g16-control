@@ -4,3 +4,7 @@
 __pycache__/
 *.pyc
 .vscode/
+
+# Coordinación interna entre agentes (no va al repo público)
+gates.md
+.briefs/

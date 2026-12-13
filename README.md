@@ -1,22 +1,22 @@
 # rog-strix-g16-control
 
-Daemon, CLI y TUI en Rust para controlar un **ASUS ROG Strix G16 (`G614PR`)** en Linux sin depender de `asusd` ni `asusctl`. Gestiona perfiles de energía, límites de potencia y carga, curvas de ventilador, MUX de GPU, iluminación Aura/LampArray por `hidraw` y remapeo de teclas dedicadas.
+Daemon, CLI y TUI en Rust para controlar un ASUS ROG Strix G16 (`G614PR`) en Linux sin depender de `asusd` ni `asusctl`. Gestiona perfiles de energía, límites de potencia y carga, curvas de ventilador, MUX de GPU, iluminación Aura/LampArray por `hidraw` y remapeo de teclas dedicadas.
 
 ![rog-tui: pestaña Aura y 8 LEDs](docs/img/rog-aura.png)
 
 ## Componentes
 
-- **`rog-g614d`**: daemon privilegiado que escucha en `/run/rog-g614d.sock` (permisos `0660`, grupo `wheel` por defecto). Cambia de perfil automáticamente al conectar o desconectar el cargador, mantiene el límite de carga, aplica curvas de ventilador y límites de potencia (`PPT`/`TGP`), controla los 8 LEDs físicos (teclado + barra de luz) y remapea las teclas **M4**, **M5**, **ROG** y **Copilot** mediante `evdev`/`uinput`.
-- **`rogctl`**: cliente de línea de comandos. Habla con el daemon por socket Unix y, si no está activo, puede ejecutarse de forma directa con `sudo` (además de incluir diagnósticos `probe` y `keys-debug`).
-- **`rog-tui`**: interfaz en terminal construida con `ratatui` (estilo Neo-Win98 adaptable al tema claro/oscuro de Plasma 6) para telemetría en vivo, control RGB, potencia/GPU y curvas de ventilador.
+- **`rog-g614d`**: daemon que corre como root y escucha en `/run/rog-g614d.sock` (permisos `0660`, grupo `wheel` por defecto). Cambia de perfil al conectar o desconectar el cargador, mantiene el límite de carga y aplica curvas de ventilador y límites de potencia (`PPT`/`TGP`). También controla los 8 LEDs (teclado y barra de luz) y remapea las teclas M4, M5 y Copilot con `evdev`/`uinput`.
+- **`rogctl`**: cliente de línea de comandos. Habla con el daemon por socket Unix y, si no está activo, puede ejecutarse de forma directa con `sudo`.
+- **`rog-tui`**: interfaz en terminal construida con `ratatui` (estilo Neo-Win98, claro u oscuro según Plasma 6) para telemetría en vivo, control RGB, potencia/GPU y curvas de ventilador.
 
 ![rog-tui: curva de ventilador](docs/img/rog-fans.png)
 
 ## Requisitos y alcance
 
-- **Hardware:** diseñado y probado únicamente en un **ASUS ROG Strix G16 `G614PR`**. Otros modelos ROG pueden exponer códigos HID o nodos `sysfs` distintos.
-- **Conflicto con `asusd`:** ambos disputan las mismas interfaces de hardware; detén o deshabilita `asusd` antes de iniciar `rog-g614d`.
-- **Kernel:** requiere el módulo `uinput` para inyectar eventos de teclas remapeadas.
+- Probado solo en un ASUS ROG Strix G16 `G614PR`. Otros modelos ROG pueden exponer códigos HID o nodos `sysfs` distintos.
+- No puede convivir con `asusd`, porque ambos usan las mismas interfaces de hardware: detén o deshabilita `asusd` antes de iniciar `rog-g614d`.
+- Requiere el módulo `uinput` para inyectar eventos de teclas remapeadas.
 
 ## Instalación y uso
 

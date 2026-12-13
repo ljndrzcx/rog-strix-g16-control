@@ -1,0 +1,33 @@
+# Mismos ajustes de endurecimiento que nix/module.nix; ajusta ExecStart a la ruta de tu paquete.
+[Unit]
+Description=ASUS ROG/TUF control daemon (rog-g614d)
+After=systemd-udevd.service
+Conflicts=asusd.service
+
+[Service]
+ExecStart=/usr/bin/rog-g614d --config /etc/rog-g614/config.toml
+Restart=on-failure
+RestartSec=2
+# Crea /var/lib/rog-g614 (state.json). No hay RuntimeDirectory: el socket es /run/rog-g614d.sock, no un subdirectorio.
+StateDirectory=rog-g614
+
+# Endurecimiento. Faltan a propósito ProtectKernelTunables, PrivateDevices y DevicePolicy=closed:
+# el daemon escribe en /sys (asus-armoury, hwmon, power_supply, platform_profile) y en /dev (hidraw, uinput, input).
+# Las acciones m4_action/m5_action con `sh -c` heredan este sandbox: sin escritura fuera de ReadWritePaths ni $HOME.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/lib/rog-g614 /run
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+ProtectControlGroups=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

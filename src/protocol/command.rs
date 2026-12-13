@@ -329,7 +329,7 @@ mod tests {
     use super::*;
     use crate::hid::raw::tests::{hid, AURA_DESC, LAMP_DESC};
     use crate::protocol::tests::{laptop, run, ARM, CURVE, PROFILE};
-    use crate::sysfs::fake::FakeRoot;
+    use crate::sysfs::fake::{FakeRoot, XorShift};
 
     #[test]
     fn display_is_canonical_and_parses_back() {
@@ -377,6 +377,55 @@ mod tests {
         ] {
             assert_eq!(Command::parse(alias).unwrap().to_string(), canon, "{alias}");
         }
+    }
+
+    /// Fuzz determinista: `parse` nunca hace panic y lo que parsea sobrevive a `to_string` + `parse`.
+    #[test]
+    fn fuzz_parse_never_panics_and_roundtrips() {
+        const SEEDS: &[&str] = &[
+            "status", "caps", "restore", "profile set performance", "profile next", "battery limit 60",
+            "power set ppt_pl1_spl -5", "mux set dedicated", "fan auto",
+            "fan set mid 30:0,45:1,55:10,65:25,75:45,82:65,88:99,93:100", "aura brightness 3",
+            "aura autonomous on", "aura lamparray 0a0b0c 7", "aura leds 0:ff0033,7:a855f7,65535:#FFFFFF",
+            "aura color ff0033 breathe high lightbar",
+        ];
+        const WORDS: &[&str] = &[
+            "aura", "leds", "color", "fan", "set", "cpu", "mid", "power", "mux", "profile", "battery", "limit",
+            "0:ff0000,", "30:0,45:1,55:10,65:25,75:45,82:65,88:99,93:100", "#", "ff00zz", "-1", "65536", "255", "\u{a0}",
+        ];
+        const CHARS: &[char] = &[' ', '\t', ':', ',', '#', '%', '-', '+', '0', '9', 'f', 'Z', 'é', '\u{a0}', '\0', '\n', '\u{10ffff}'];
+        let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
+        let (mut ok, mut seen) = (0, std::collections::HashSet::new());
+        for _ in 0..20_000 {
+            let mut line: Vec<char> = match rng.below(3) {
+                0 => (0..rng.below(40)).map(|_| CHARS[rng.below(CHARS.len())]).collect(),
+                1 => (0..rng.below(8)).map(|_| WORDS[rng.below(WORDS.len())]).collect::<Vec<_>>().join(" ").chars().collect(),
+                _ => SEEDS[rng.below(SEEDS.len())].chars().collect(),
+            };
+            for _ in 0..rng.below(5) {
+                let i = rng.below(line.len() + 1);
+                match rng.below(5) {
+                    0 if i < line.len() => { line.remove(i); }
+                    1 => line.insert(i, CHARS[rng.below(CHARS.len())]),
+                    2 if i < line.len() => line[i] = CHARS[rng.below(CHARS.len())],
+                    3 => line.truncate(i),
+                    _ if i < line.len() => line.extend_from_within(i..),
+                    _ => {}
+                }
+            }
+            let line: String = line.into_iter().collect();
+            let parsed = std::panic::catch_unwind(|| Command::parse(&line))
+                .unwrap_or_else(|_| panic!("Command::parse hizo panic con {line:?}"));
+            if let Ok(cmd) = parsed {
+                let canon = cmd.to_string();
+                assert!(!canon.contains('\n'), "forma canónica con salto de línea: {line:?}");
+                assert_eq!(Command::parse(&canon), Ok(cmd), "{line:?} -> {canon:?}");
+                ok += 1;
+                seen.insert(canon.split(' ').next().unwrap_or("").to_string());
+            }
+        }
+        // Que el fuzz llegue a comandos válidos de varias familias, no solo a errores.
+        assert!(ok > 500 && seen.len() >= 6, "cobertura pobre: {ok} válidos, familias {seen:?}");
     }
 
     #[test]

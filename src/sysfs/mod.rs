@@ -95,6 +95,23 @@ pub(crate) mod fake {
         }
     }
 
+    /// PRNG xorshift64 de semilla fija: fuzz reproducible y sin dependencias.
+    pub struct XorShift(pub u64);
+
+    impl XorShift {
+        pub fn next_u64(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        /// Entero en `0..n` (`n > 0`).
+        pub fn below(&mut self, n: usize) -> usize {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+
     impl Drop for FakeRoot {
         fn drop(&mut self) {
             super::set_sys_root("/");

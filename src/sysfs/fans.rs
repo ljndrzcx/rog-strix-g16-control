@@ -134,6 +134,7 @@ pub fn parse_curve_spec(channel: FanChannel, spec: &str) -> Result<FanCurve, Str
     Ok(FanCurve {
         channel,
         enabled: true,
+        // Infalible: `parts.len() == 8` está comprobado arriba y cada vuelta añade un punto o retorna.
         points: points.try_into().expect("8 points"),
     })
 }
@@ -163,6 +164,7 @@ pub fn read_fan_curve_from(hwmon: &Path, channel: FanChannel) -> io::Result<FanC
     Ok(FanCurve {
         channel,
         enabled,
+        // Infalible: el bucle `1..=8` añade exactamente 8 puntos o sale antes con `?`.
         points: points.try_into().expect("8 points"),
     })
 }

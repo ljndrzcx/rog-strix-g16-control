@@ -397,7 +397,7 @@ mod tests {
 mod device_tests {
     use super::*;
     use crate::hid::raw::tests::{hid, AURA_DESC, LAMP_DESC};
-    use crate::sysfs::fake::FakeRoot;
+    use crate::sysfs::fake::{FakeRoot, XorShift};
     use std::cell::RefCell;
 
     /// Dispositivo HID que registra lo enviado y responde get_feature con bytes fijos.
@@ -510,6 +510,44 @@ mod device_tests {
         assert_eq!(lamparray_leds(&many, 40).unwrap().len(), 32);
         let failing = FakeDev { fail_send_at: Some(0), ..dev(&reply) };
         assert!(lamparray_leds(&failing, 1).is_err());
+    }
+
+    /// Dispositivo que contesta `get_feature` con bytes y longitud aleatorios, incluso mayor que el buffer.
+    struct FuzzDev(RefCell<XorShift>);
+
+    impl FeatureIo for FuzzDev {
+        fn send_feature(&self, r: &[u8]) -> io::Result<usize> {
+            Ok(r.len())
+        }
+        fn get_feature(&self, id: u8, buf: &mut [u8]) -> io::Result<usize> {
+            let mut rng = self.0.borrow_mut();
+            // Mezcla ceros (cuenta 0), 0xff y ruido para tocar los bordes de `lamp_count`.
+            let fill = rng.below(3);
+            for b in buf.iter_mut() {
+                *b = match fill { 0 => 0, 1 => 0xff, _ => rng.next_u64() as u8 };
+            }
+            buf[0] = id;
+            Ok(rng.below(buf.len() + 8))
+        }
+    }
+
+    #[test]
+    fn fuzz_hid_replies_never_panic() {
+        let dev = FuzzDev(RefCell::new(XorShift(0xD1B5_4A32_D192_ED03)));
+        let c = Rgb { r: 1, g: 2, b: 3 };
+        for _ in 0..20_000 {
+            let info = lamparray_info(&dev).unwrap();
+            assert!(info.raw_prefix.len() <= 23);
+            for count in [0, 1, 7, 32, u16::MAX] {
+                let leds = lamparray_leds(&dev, count).unwrap();
+                assert!(leds.len() <= count.min(32) as usize);
+            }
+            // `lamp_count - 1` solo se evalúa con la cuenta > 0.
+            match lamparray_solid(&dev, c, 9) {
+                Ok(n) => assert!(n > 0),
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidData),
+            }
+        }
     }
 
     #[test]

@@ -1,14 +1,15 @@
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +22,35 @@ use rog_g614::input::mapper::CopilotMapper;
 use rog_g614::protocol::{Command, PersistSlot};
 use rog_g614::sysfs::{battery, fans, profile, sys_path};
 
+/// Plazo total para recibir la línea (no por lectura): un goteo de bytes no puede retener el accept secuencial.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Tope de la línea de petición, `\n` incluido; la más larga legítima (`fan set`) ronda los 100 bytes.
+const MAX_LINE: usize = 4096;
 
 extern "C" {
     fn chown(path: *const i8, owner: u32, group: u32) -> i32;
+    fn getsockopt(fd: i32, level: i32, optname: i32, optval: *mut u8, optlen: *mut u32) -> i32;
+}
+
+/// `struct ucred` de Linux (`SO_PEERCRED`).
+#[repr(C)]
+#[derive(Default)]
+struct UCred {
+    pid: i32,
+    uid: u32,
+    gid: u32,
+}
+
+/// `(pid, uid)` del proceso al otro lado del socket, según el kernel (no falsificable por el cliente).
+fn peer_cred(stream: &UnixStream) -> Option<(i32, u32)> {
+    const SOL_SOCKET: i32 = 1;
+    const SO_PEERCRED: i32 = 17;
+    let mut cred = UCred::default();
+    let mut len = std::mem::size_of::<UCred>() as u32;
+    let rc = unsafe {
+        getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, &mut cred as *mut UCred as *mut u8, &mut len)
+    };
+    (rc == 0).then_some((cred.pid, cred.uid))
 }
 
 /// Estado RGB/brillo persistido entre reinicios y suspensiones (`/var/lib/rog-g614/state.json`).
@@ -65,7 +91,7 @@ fn main() {
 
     let persisted = Arc::new(Mutex::new(PersistedState::load(Path::new(&cfg.state_path))));
     let last_profile = Arc::new(Mutex::new(profile::read_profile().ok()));
-    let kbd_brightness = Arc::new(AtomicU8::new(cfg.initial_kbd_brightness.unwrap_or(2)));
+    let kbd_brightness = Arc::new(AtomicU8::new(cfg.initial_kbd_brightness.unwrap_or(2).min(3)));
 
     // 1. Aplicar ajustes iniciales + restaurar último estado RGB/brillo guardado.
     apply_power_profile(&cfg, battery::is_ac_online(), &last_profile);
@@ -114,7 +140,8 @@ fn main() {
             for dev in discover_asus_inputs().into_iter().filter(|d| !d.is_keyboard) {
                 let p_str = dev.event_path.to_string_lossy().to_string();
                 let should_spawn = {
-                    let mut guard = active_paths.lock().unwrap();
+                    // Un envenenamiento del mutex no debe tumbar el supervisor: la lista sigue siendo válida.
+                    let mut guard = active_paths.lock().unwrap_or_else(|e| e.into_inner());
                     if guard.contains(&p_str) {
                         false
                     } else {
@@ -372,7 +399,7 @@ fn run_action(
         }
         "cycle_brightness" => {
             let cur = brightness.load(Ordering::Relaxed);
-            let next = (cur + 1) % 4;
+            let next = (cur.min(3) + 1) % 4; // `min`: un valor fuera de 0..=3 desbordaría el +1
             brightness.store(next, Ordering::Relaxed);
             if let Err(e) = set_kbd_brightness(next) {
                 eprintln!("[rog-g614d] Error ajustando brillo teclado: {e}");
@@ -396,6 +423,42 @@ fn run_action(
     }
 }
 
+/// Lee una línea terminada en `\n` (sin él) con tope `MAX_LINE` y plazo total `CLIENT_TIMEOUT`.
+/// `InvalidData` = el cliente envió algo inaceptable (se le contesta `ERR`); otro error = transporte.
+fn read_line_capped(stream: &UnixStream) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + CLIENT_TIMEOUT;
+    let mut line = Vec::new();
+    let mut chunk = [0u8; 512];
+    let mut reader = stream;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            // Sin línea no hay petición; con medio comando, ejecutarlo sería peor que ignorarlo.
+            return if line.is_empty() {
+                Ok(line)
+            } else {
+                Err(io::Error::new(io::ErrorKind::InvalidData, "Línea incompleta (falta el salto de línea)"))
+            };
+        }
+        let (part, done) = match chunk[..n].iter().position(|&b| b == b'\n') {
+            Some(i) => (&chunk[..i], true),
+            None => (&chunk[..n], false),
+        };
+        line.extend_from_slice(part);
+        if line.len() >= MAX_LINE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Línea demasiado larga (máx. {MAX_LINE} bytes)")));
+        }
+        if done {
+            return Ok(line);
+        }
+    }
+}
+
 fn handle_client(
     mut stream: UnixStream,
     cfg: &Config,
@@ -403,21 +466,34 @@ fn handle_client(
     persisted: &Mutex<PersistedState>,
     kbd_brightness: &AtomicU8,
 ) {
-    // El accept es secuencial: un cliente que no envía `\n` congelaría el socket para todos.
-    let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
+    // El accept es secuencial: un cliente lento o que no lee no puede congelar el socket para todos.
     let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
-    let mut line = String::new();
-    let mut reader = BufReader::new(&stream);
-    if reader.read_line(&mut line).is_err() {
-        return;
-    }
-    let cmd = match Command::parse(&line) {
+    let who = match peer_cred(&stream) {
+        Some((pid, uid)) => format!("uid={uid} pid={pid}"),
+        None => "uid=? pid=?".to_string(),
+    };
+    let line = match read_line_capped(&stream) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[rog-g614d] {who} petición descartada: {e}");
+            if e.kind() == io::ErrorKind::InvalidData {
+                let _ = stream.write_all(format!("ERR\n{e}\n").as_bytes());
+            }
+            return;
+        }
+    };
+    let cmd = match String::from_utf8(line).map_err(|_| "La petición no es UTF-8 válido".to_string()).and_then(|l| Command::parse(&l)) {
         Ok(cmd) => cmd,
         Err(err) => {
+            // No se registra el texto recibido: lo controla el cliente.
+            eprintln!("[rog-g614d] {who} petición rechazada: {err}");
             let _ = stream.write_all(format!("ERR\n{err}\n").as_bytes());
             return;
         }
     };
+    // `aura leds` basta por nombre (puede ser larga); `{:?}` escapa control y el recorte acota `power set <attr>`.
+    let label = if matches!(cmd, Command::AuraLeds(_)) { "aura leds".to_string() } else { cmd.to_string() };
+    eprintln!("[rog-g614d] {who} cmd={:?}", label.chars().take(120).collect::<String>());
 
     if cmd == Command::Restore {
         restore_hardware_state(cfg, persisted, kbd_brightness);
@@ -495,6 +571,83 @@ mod tests {
             tx.send(()).unwrap();
         });
         assert!(rx.recv_timeout(CLIENT_TIMEOUT * 3).is_ok(), "handle_client sigue bloqueado");
+    }
+
+    /// Responde a lo que escribe `send` (en otro hilo, para no bloquear con un cuerpo enorme) y devuelve la respuesta.
+    fn serve(send: impl FnOnce(&mut UnixStream) + Send + 'static) -> (String, Duration) {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let mut writer = client.try_clone().unwrap();
+        let w = thread::spawn(move || send(&mut writer));
+        let t = Instant::now();
+        let cfg = Config::default();
+        handle_client(server, &cfg, &Mutex::new(None), &Mutex::new(PersistedState::default()), &AtomicU8::new(2));
+        let took = t.elapsed();
+        let mut out = Vec::new();
+        let _ = client.read_to_end(&mut out); // el cierre con datos sin leer puede dar ECONNRESET tras la respuesta
+        drop(client);
+        w.join().unwrap();
+        (String::from_utf8_lossy(&out).into_owned(), took)
+    }
+
+    #[test]
+    fn giant_line_is_rejected_without_reading_it_all() {
+        let (reply, took) = serve(|c| {
+            let block = [b'a'; 64 * 1024];
+            // 256 MiB si nadie parase: el daemon debe cortar mucho antes (el write falla al cerrarse el socket).
+            for _ in 0..4096 {
+                if c.write_all(&block).is_err() {
+                    break;
+                }
+            }
+        });
+        assert!(reply.starts_with("ERR\nLínea demasiado larga"), "{reply:?}");
+        assert!(took < CLIENT_TIMEOUT, "tardó {took:?}");
+    }
+
+    #[test]
+    fn line_just_under_the_cap_is_parsed() {
+        let (reply, _) = serve(|c| {
+            let _ = c.write_all(format!("{}\n", "x".repeat(MAX_LINE - 2)).as_bytes());
+        });
+        assert!(reply.starts_with("ERR\nComando desconocido"), "{reply:?}");
+    }
+
+    #[test]
+    fn non_utf8_bytes_get_err_not_panic() {
+        let (reply, _) = serve(|c| {
+            let _ = c.write_all(b"profile set \xff\xfe\n");
+        });
+        assert_eq!(reply, "ERR\nLa petición no es UTF-8 válido\n");
+    }
+
+    #[test]
+    fn client_closing_mid_line_gets_no_command_run() {
+        let (reply, _) = serve(|c| {
+            let _ = c.write_all(b"profile ne");
+            let _ = c.shutdown(std::net::Shutdown::Write);
+        });
+        assert!(reply.starts_with("ERR\nLínea incompleta"), "{reply:?}");
+    }
+
+    #[test]
+    fn trickling_client_hits_the_total_deadline() {
+        let (_, took) = serve(|c| {
+            for _ in 0..40 {
+                if c.write_all(b"a").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        });
+        assert!(took < CLIENT_TIMEOUT * 2, "tardó {took:?}");
+    }
+
+    #[test]
+    fn peer_cred_reports_our_own_ids() {
+        use std::os::unix::fs::MetadataExt;
+        let (a, _b) = UnixStream::pair().unwrap();
+        let uid = fs::metadata("/proc/self").unwrap().uid();
+        assert_eq!(peer_cred(&a), Some((std::process::id() as i32, uid)));
     }
 
     #[test]
@@ -694,7 +847,7 @@ mod fs_tests {
         let c = cfg(&r);
         let last = Mutex::new(None);
         let s = st();
-        for (from, to) in [(0, 1), (2, 3), (3, 0)] {
+        for (from, to) in [(0, 1), (2, 3), (3, 0), (255, 0)] {
             let br = AtomicU8::new(from);
             run_action("cycle_brightness", &c, &br, &last, &s);
             assert_eq!(br.load(Ordering::Relaxed), to);

@@ -119,6 +119,24 @@ in
         StateDirectory = "rog-g614";
         Restart = "on-failure";
         RestartSec = 2;
+
+        # Mismos ajustes que dist/rog-g614d.service. Sin ProtectKernelTunables, PrivateDevices ni
+        # DevicePolicy=closed: el daemon escribe en /sys (asus-armoury, hwmon, power_supply) y en /dev (hidraw, uinput, input).
+        # Las acciones m4Action/m5Action con `sh -c` heredan este sandbox (sin escritura fuera de ReadWritePaths ni $HOME).
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        PrivateTmp = true;
+        ReadWritePaths = [ "/var/lib/rog-g614" "/run" ];
+        RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" ];
+        SystemCallFilter = [ "@system-service" ];
+        SystemCallArchitectures = "native";
+        LockPersonality = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        RestrictNamespaces = true;
+        ProtectControlGroups = true;
+        MemoryDenyWriteExecute = true;
       };
     };
 

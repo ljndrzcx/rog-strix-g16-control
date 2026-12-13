@@ -3,7 +3,7 @@ name = "rogd"
 version = "1.0.1"
 edition = "2021"
 description = "Controlador ligero, CLI y TUI en Rust (ratatui) para portátiles ASUS ROG/TUF en Linux/NixOS (referencia: G614PR)"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [lib]
 name = "rogd"

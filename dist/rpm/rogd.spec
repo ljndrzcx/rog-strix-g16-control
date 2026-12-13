@@ -3,7 +3,7 @@ Version:        1.0.1
 Release:        1%{?dist}
 Summary:        Lightweight Rust daemon, CLI and TUI for ASUS ROG/TUF laptops on Linux
 
-License:        MIT
+License:        GPL-3.0-only
 URL:            https://github.com/shwk1/rog-strix-g16-control
 Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
 

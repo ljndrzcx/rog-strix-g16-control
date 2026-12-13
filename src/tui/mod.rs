@@ -1,3 +1,4 @@
+pub mod monitor;
 pub mod render;
 pub mod state;
 pub mod theme;
@@ -21,6 +22,9 @@ use self::state::{
     ActiveTab, AppState, AuraTarget, AURA_MODES, AURA_SPEEDS, AURA_ZONES, QUICK_COLORS,
 };
 
+/// Cada cuánto se consulta `rules` al daemon (no en cada frame).
+const RULE_POLL: Duration = Duration::from_secs(5);
+
 pub fn run_tui() -> io::Result<()> {
     // Restaurar terminal incluso ante panic.
     let orig_hook = std::panic::take_hook();
@@ -39,6 +43,7 @@ pub fn run_tui() -> io::Result<()> {
     let mut app = AppState::new();
     let mut last_telemetry = Instant::now();
     let mut last_theme_check = Instant::now();
+    let mut last_rule_check = Instant::now() - RULE_POLL;
 
     let res = loop {
         if let Err(e) = terminal.draw(|f| render::draw(f, &app)) {
@@ -62,7 +67,13 @@ pub fn run_tui() -> io::Result<()> {
 
         if last_telemetry.elapsed() >= Duration::from_millis(1500) {
             app.refresh_telemetry();
+            app.sample_monitor();
             last_telemetry = Instant::now();
+        }
+
+        if last_rule_check.elapsed() >= RULE_POLL {
+            app.refresh_rule();
+            last_rule_check = Instant::now();
         }
 
         if app.should_quit {
@@ -88,35 +99,26 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
             return;
         }
         KeyCode::Tab => {
-            app.tab = app.tab.next();
+            app.cycle_tab(1);
             return;
         }
         KeyCode::BackTab => {
-            app.tab = app.tab.prev();
+            app.cycle_tab(-1);
             return;
         }
-        KeyCode::F(1) => {
-            app.tab = ActiveTab::Aura;
+        KeyCode::F(n @ 1..=4) => {
+            app.goto_tab(n as usize - 1);
             return;
         }
-        KeyCode::F(2) => {
-            app.tab = ActiveTab::Power;
-            return;
-        }
-        KeyCode::F(3) => {
-            app.tab = ActiveTab::Fans;
-            return;
-        }
-        KeyCode::Char('1') => {
-            app.set_profile(PlatformProfile::Quiet);
-            return;
-        }
-        KeyCode::Char('2') => {
-            app.set_profile(PlatformProfile::Balanced);
-            return;
-        }
-        KeyCode::Char('3') => {
-            app.set_profile(PlatformProfile::Performance);
+        KeyCode::Char(c @ '1'..='3') => {
+            let (id, p) = [
+                ("quiet", PlatformProfile::Quiet),
+                ("balanced", PlatformProfile::Balanced),
+                ("performance", PlatformProfile::Performance),
+            ][c as usize - '1' as usize];
+            if app.profile_available(id) {
+                app.set_profile(p);
+            }
             return;
         }
         _ => {}
@@ -126,6 +128,7 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
         ActiveTab::Aura => handle_aura_key(app, key),
         ActiveTab::Power => handle_power_key(app, key),
         ActiveTab::Fans => handle_fans_key(app, key),
+        ActiveTab::Monitor => {}
     }
 }
 
@@ -239,12 +242,8 @@ fn adjust_aura_row(app: &mut AppState, dir: i32, rgb_delta: i16) {
 
 fn handle_power_key(app: &mut AppState, key: KeyEvent) {
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => {
-            app.power_row = if app.power_row == 0 { 8 } else { app.power_row - 1 };
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            app.power_row = (app.power_row + 1) % 9;
-        }
+        KeyCode::Up | KeyCode::Char('k') => app.step_power_row(-1),
+        KeyCode::Down | KeyCode::Char('j') => app.step_power_row(1),
         KeyCode::Left => adjust_power_row(app, -1),
         KeyCode::Right => adjust_power_row(app, 1),
         KeyCode::Char('a') => app.apply_all_power(),
@@ -319,7 +318,7 @@ fn handle_fans_key(app: &mut AppState, key: KeyEvent) {
             app.fan_points[i].0 = (app.fan_points[i].0 + 1).min(hi);
         }
         KeyCode::Char('f') => {
-            app.fan_channel_idx = (app.fan_channel_idx + 1) % 3;
+            app.fan_channel_idx = (app.fan_channel_idx + 1) % app.fan_channels().len().max(1);
             app.reload_fan_curve();
         }
         KeyCode::Enter => app.apply_fan_curve(),
@@ -353,6 +352,9 @@ mod tests {
     fn app() -> (FakeRoot, AppState) {
         let r = FakeRoot::new();
         let mut a = AppState::new();
+        a.caps = state::full_caps();
+        a.tab = ActiveTab::Aura;
+        a.apply_caps();
         a.cmd_runner = record;
         a.presets_path = r.path("/presets.json");
         sent();
@@ -383,12 +385,15 @@ mod tests {
         assert_eq!(a.tab, ActiveTab::Power);
         key(&mut a, KeyCode::BackTab);
         key(&mut a, KeyCode::BackTab);
-        assert_eq!(a.tab, ActiveTab::Fans);
+        assert_eq!(a.tab, ActiveTab::Monitor, "Aura -> Monitor al retroceder (la ronda incluye Monitor)");
         for (f, t) in [(2, ActiveTab::Power), (3, ActiveTab::Fans), (1, ActiveTab::Aura)] {
             key(&mut a, KeyCode::F(f));
             assert_eq!(a.tab, t);
         }
         key(&mut a, KeyCode::F(4));
+        assert_eq!(a.tab, ActiveTab::Monitor);
+        key(&mut a, KeyCode::F(5));
+        key(&mut a, KeyCode::F(1));
         assert_eq!(a.tab, ActiveTab::Aura);
         for (c, p) in [('1', "quiet"), ('2', "balanced"), ('3', "performance")] {
             key(&mut a, KeyCode::Char(c));

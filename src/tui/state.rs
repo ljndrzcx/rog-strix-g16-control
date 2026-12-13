@@ -4,10 +4,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::caps::Capabilities;
 use crate::hid::aura::{AuraMode, AuraSpeed, AuraZone, Rgb};
 use crate::protocol::{client, Command, DEFAULT_SOCKET};
 use crate::sysfs::profile::PlatformProfile;
+use crate::sysfs::battery::BatteryPower;
 use crate::sysfs::{armoury, battery, fans, profile, sys_path, BoardInfo};
+use crate::tui::monitor::{Monitor, TEMP_WARN_C};
 use crate::tui::theme::{default_kdeglobals_path, Theme, ThemeMode, ThemeWatcher};
 
 pub const AURA_MODES: &[AuraMode] =
@@ -54,25 +57,24 @@ pub enum ActiveTab {
     Aura = 0,
     Power = 1,
     Fans = 2,
+    Monitor = 3,
 }
 
 impl ActiveTab {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Aura => Self::Power,
-            Self::Power => Self::Fans,
-            Self::Fans => Self::Aura,
-        }
-    }
+    pub const ALL: [Self; 4] = [Self::Aura, Self::Power, Self::Fans, Self::Monitor];
 
-    pub fn prev(self) -> Self {
+    pub fn title(self) -> &'static str {
         match self {
-            Self::Aura => Self::Fans,
-            Self::Power => Self::Aura,
-            Self::Fans => Self::Power,
+            Self::Aura => " [F1] Aura ",
+            Self::Power => " [F2] Potencia ",
+            Self::Fans => " [F3] Fans ",
+            Self::Monitor => " [F4] Monitor ",
         }
     }
 }
+
+/// Atributos de `asus-armoury` de las filas 6..=8 de la pestaña Potencia.
+const POWER_TOGGLE_ATTRS: [&str; 3] = ["panel_overdrive", "boot_sound", "gpu_mux_mode"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuraTarget {
@@ -111,6 +113,13 @@ pub struct AppState {
     pub bat_ac: Option<bool>,
     pub cpu_temp: Option<f32>,
     pub fan_rpms: [Option<u32>; 3], // CPU, GPU, MID
+    pub gpu_temp: Option<f32>,
+    pub bat_power: Option<BatteryPower>,
+    /// Qué expone este equipo: decide pestañas y controles visibles.
+    pub caps: Capabilities,
+    pub monitor: Monitor,
+    /// Regla automática activa según el daemon (`None` = ninguna o sin daemon).
+    pub active_rule: Option<String>,
 
     // Navegación
     pub tab: ActiveTab,
@@ -167,6 +176,7 @@ pub struct AppState {
 
     // Seams inyectables para tests (por defecto apuntan al daemon/path real)
     pub(crate) cmd_runner: fn(&Command) -> Result<String, String>,
+    pub(crate) rules_runner: fn(&Command) -> Result<String, String>,
     pub(crate) presets_path: PathBuf,
 }
 
@@ -197,6 +207,7 @@ impl AppState {
         let gpu_mux_hybrid = armoury::read_attr("gpu_mux_mode").map(|a| a.current == 1).unwrap_or(false);
         let fan_points = read_curve_pct(fans::FanChannel::Cpu);
 
+        let caps = Capabilities::detect();
         let mut app = Self {
             board,
             daemon_online: false,
@@ -205,6 +216,11 @@ impl AppState {
             bat_ac: bat.ac_online,
             cpu_temp: None,
             fan_rpms: [None, None, None],
+            gpu_temp: None,
+            bat_power: None,
+            caps,
+            monitor: Monitor::default(),
+            active_rule: None,
             tab: ActiveTab::Aura,
             status_msg: "Listo. Usa Tab para cambiar pestaña, 1/2/3 para perfil, q para salir.".into(),
             status_is_err: false,
@@ -238,10 +254,111 @@ impl AppState {
             fan_points,
             theme_watcher: ThemeWatcher::new(default_kdeglobals_path()),
             cmd_runner: send_daemon_cmd,
+            rules_runner: send_daemon_quick,
             presets_path,
         };
+        app.apply_caps();
         app.refresh_telemetry();
         app
+    }
+
+    /// Reajusta pestaña, fila y ventilador seleccionados a lo que `caps` deja ver.
+    pub fn apply_caps(&mut self) {
+        if !self.visible_tabs().contains(&self.tab) {
+            self.tab = self.visible_tabs()[0];
+        }
+        if !self.power_row_visible(self.power_row) {
+            self.step_power_row(1);
+        }
+        self.fan_channel_idx = self.fan_channel_idx.min(self.fan_channels().len().saturating_sub(1));
+    }
+
+    /// Pestañas que el equipo soporta; Monitor siempre está (muestra "no soportado" si no hay sensores).
+    pub fn visible_tabs(&self) -> Vec<ActiveTab> {
+        ActiveTab::ALL
+            .into_iter()
+            .filter(|t| match t {
+                ActiveTab::Aura => self.caps.aura || self.caps.lamparray,
+                ActiveTab::Power => (0..9).any(|r| self.power_row_visible(r)),
+                ActiveTab::Fans => !self.caps.fan_curves.is_empty(),
+                ActiveTab::Monitor => true,
+            })
+            .collect()
+    }
+
+    pub fn cycle_tab(&mut self, dir: isize) {
+        let tabs = self.visible_tabs();
+        let cur = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        self.tab = tabs[(cur + dir).rem_euclid(tabs.len() as isize) as usize];
+    }
+
+    /// Salta a la pestaña de `ALL[idx]` (atajos F1..F4) solo si el equipo la soporta.
+    pub fn goto_tab(&mut self, idx: usize) {
+        if let Some(t) = ActiveTab::ALL.get(idx).filter(|t| self.visible_tabs().contains(t)) {
+            self.tab = *t;
+        }
+    }
+
+    pub fn profile_available(&self, id: &str) -> bool {
+        self.caps.profiles.iter().any(|p| p == id)
+    }
+
+    /// Filas de Potencia: 0 = límite de carga, 1..=5 = sliders, 6..=8 = interruptores `POWER_TOGGLE_ATTRS`.
+    pub fn power_row_visible(&self, row: usize) -> bool {
+        let has = |a: &str| self.caps.armoury.iter().any(|x| x == a);
+        match row {
+            0 => self.caps.charge_limit,
+            1..=5 => self.sliders.get(row - 1).is_some_and(|s| has(s.attr)),
+            6..=8 => has(POWER_TOGGLE_ATTRS[row - 6]),
+            _ => false,
+        }
+    }
+
+    /// Mueve la selección a la siguiente fila visible (con vuelta); sin ninguna, no cambia.
+    pub fn step_power_row(&mut self, dir: isize) {
+        for k in 1..=9 {
+            let r = (self.power_row as isize + dir * k).rem_euclid(9) as usize;
+            if self.power_row_visible(r) {
+                self.power_row = r;
+                return;
+            }
+        }
+    }
+
+    /// Ventiladores con curva en este equipo (2 o 3).
+    pub fn fan_channels(&self) -> Vec<fans::FanChannel> {
+        self.caps.fan_curves.iter().filter_map(|s| fans::FanChannel::from_str(s)).collect()
+    }
+
+    /// Avisos de la barra de estado: temperatura alta, reinicio pendiente y regla automática activa.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        let hot = [self.cpu_temp, self.gpu_temp].into_iter().flatten().fold(0.0_f32, f32::max);
+        if hot >= TEMP_WARN_C {
+            w.push(format!("[!] Temperatura alta: {hot:.0}°C"));
+        }
+        if self.pending_reboot {
+            w.push("[!] Reinicio pendiente (MUX)".into());
+        }
+        if let Some(r) = &self.active_rule {
+            w.push(format!("Regla: {r}"));
+        }
+        w
+    }
+
+    /// Pregunta la regla activa al daemon; sin daemon o con error, se limpia sin ruido.
+    pub fn refresh_rule(&mut self) {
+        self.active_rule = if self.daemon_online {
+            (self.rules_runner)(&Command::Rules).ok().and_then(|r| parse_active_rule(&r))
+        } else {
+            None
+        };
+    }
+
+    /// Añade la lectura actual al historial del monitor (una vez por tick).
+    pub fn sample_monitor(&mut self) {
+        let power = self.bat_power.as_ref().map(|p| p.power_uw);
+        self.monitor.sample(self.cpu_temp, self.gpu_temp, self.fan_rpms, power);
     }
 
     pub fn theme(&self) -> Theme {
@@ -265,6 +382,8 @@ impl AppState {
         self.bat_capacity = bat.capacity;
         self.bat_ac = bat.ac_online;
         self.cpu_temp = fans::read_cpu_temp_c();
+        self.gpu_temp = fans::read_gpu_temp_c();
+        self.bat_power = battery::read_power();
 
         self.fan_rpms = [None, None, None];
         for r in fans::read_fan_rpms() {
@@ -429,11 +548,7 @@ impl AppState {
     }
 
     pub fn fan_channel(&self) -> fans::FanChannel {
-        match self.fan_channel_idx {
-            0 => fans::FanChannel::Cpu,
-            1 => fans::FanChannel::Gpu,
-            _ => fans::FanChannel::Mid,
-        }
+        self.fan_channels().get(self.fan_channel_idx).copied().unwrap_or(fans::FanChannel::Cpu)
     }
 
     pub fn reload_fan_curve(&mut self) {
@@ -462,7 +577,9 @@ impl AppState {
         let cmds: Vec<Command> = self
             .sliders
             .iter()
-            .map(|s| Command::PowerSet { attr: s.attr.to_string(), value: s.value })
+            .enumerate()
+            .filter(|(i, _)| self.power_row_visible(i + 1))
+            .map(|(_, s)| Command::PowerSet { attr: s.attr.to_string(), value: s.value })
             .collect();
         let mut errs = Vec::new();
         for c in cmds {
@@ -480,8 +597,32 @@ impl AppState {
     }
 }
 
+/// Capacidades de un G614PR completo, para tests que necesitan todos los controles.
+#[cfg(test)]
+pub(crate) fn full_caps() -> Capabilities {
+    Capabilities::from_text(
+        "board=G614PR\nprofiles=quiet,balanced,performance\ncharge_limit=yes\n\
+         armoury=ppt_pl1_spl,ppt_pl2_sppt,nv_tgp,nv_dynamic_boost,nv_temp_target,panel_overdrive,boot_sound,gpu_mux_mode\n\
+         fan_curves=cpu,gpu,mid\ncpu_temp=yes\naura=yes\nlamparray=no\nhotkeys=no\n",
+    )
+}
+
 pub fn send_daemon_cmd(cmd: &Command) -> Result<String, String> {
     client::send(cmd).unwrap_or_else(|e| Err(format!("Daemon no disponible ({e})")))
+}
+
+/// Igual que `send_daemon_cmd` pero con timeout corto: se llama desde el bucle de la UI, sin acción de la usuaria.
+pub fn send_daemon_quick(cmd: &Command) -> Result<String, String> {
+    let stream = client::connect().map_err(|e| e.to_string())?;
+    let t = Some(Duration::from_millis(300));
+    stream.set_read_timeout(t).and_then(|_| stream.set_write_timeout(t)).map_err(|e| e.to_string())?;
+    client::request(stream, cmd).map_err(|e| e.to_string())?
+}
+
+/// Extrae el nombre de la línea `activa: <nombre|ninguna>` de la respuesta de `rules`.
+pub fn parse_active_rule(resp: &str) -> Option<String> {
+    let name = resp.lines().find_map(|l| l.strip_prefix("activa:"))?.trim();
+    (!name.is_empty() && name != "ninguna").then(|| name.to_string())
 }
 
 pub fn default_presets_path() -> PathBuf {
@@ -875,5 +1016,47 @@ mod fs_tests {
         a.save_preset(9);
         assert!(a.status_is_err && a.status_msg.starts_with("✗ Error guardando preset"));
         assert!(a.presets[2].is_some());
+    }
+
+    #[test]
+    fn parses_rules_reply_and_polls_only_with_daemon() {
+        assert_eq!(parse_active_rule("activa: juego\nregla juego: ..."), Some("juego".into()));
+        assert_eq!(parse_active_rule("activa: ninguna\n"), None);
+        assert_eq!(parse_active_rule("basura"), None);
+
+        fn ok(_: &Command) -> Result<String, String> {
+            Ok("activa: batería baja\nx".into())
+        }
+        fn err(_: &Command) -> Result<String, String> {
+            Err("sin daemon".into())
+        }
+        let _r = FakeRoot::new();
+        let mut a = AppState::new();
+        a.rules_runner = ok;
+        a.daemon_online = false;
+        a.refresh_rule();
+        assert_eq!(a.active_rule, None, "sin daemon no se consulta");
+        a.daemon_online = true;
+        a.refresh_rule();
+        assert_eq!(a.active_rule.as_deref(), Some("batería baja"));
+        a.rules_runner = err;
+        a.refresh_rule();
+        assert_eq!(a.active_rule, None);
+    }
+
+    #[test]
+    fn telemetry_feeds_monitor_history_from_sysfs() {
+        let r = FakeRoot::new();
+        r.write("/sys/class/hwmon/hwmon1/name", "k10temp\n")
+            .write("/sys/class/hwmon/hwmon1/temp1_input", "71000\n")
+            .write("/sys/class/hwmon/hwmon2/name", "amdgpu\n")
+            .write("/sys/class/hwmon/hwmon2/temp1_input", "55000\n")
+            .write("/sys/class/power_supply/BAT0/status", "Discharging\n")
+            .write("/sys/class/power_supply/BAT0/power_now", "20000000\n")
+            .write("/sys/class/power_supply/BAT0/energy_now", "40000000\n");
+        let mut a = AppState::new();
+        a.sample_monitor();
+        assert_eq!((a.monitor.cpu.tail(5), a.monitor.gpu.tail(5), a.monitor.power.tail(5)), (&[71][..], &[55][..], &[200][..]));
+        assert_eq!(a.bat_power.as_ref().and_then(|p| p.minutes_left), Some(120));
     }
 }

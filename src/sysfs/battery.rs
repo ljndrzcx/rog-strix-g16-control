@@ -58,6 +58,36 @@ pub fn is_ac_online() -> Option<bool> {
     read_trimmed(ac_online_path()).ok().map(|s| s == "1")
 }
 
+/// Consumo instantáneo de la batería y, si descarga, minutos restantes estimados.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatteryPower {
+    pub power_uw: u64,
+    pub charging: bool,
+    pub minutes_left: Option<u32>,
+}
+
+/// `power_now` (µW) o, si falta, `current_now × voltage_now`; el restante sale de `energy_now/power_now`
+/// o `charge_now/current_now`. Algunos drivers dan corriente con signo: se usa el valor absoluto.
+pub fn read_power() -> Option<BatteryPower> {
+    let dir = battery_dir();
+    let num = |f: &str| {
+        let v = read_trimmed(dir.join(f)).ok()?.parse::<i64>().ok()?;
+        Some(v.unsigned_abs())
+    };
+    let (power_uw, stock_rate) = match num("power_now") {
+        Some(p) => (p, num("energy_now").map(|e| (e, p))),
+        None => {
+            let (i, v) = (num("current_now")?, num("voltage_now")?);
+            (i.saturating_mul(v) / 1_000_000, num("charge_now").map(|c| (c, i)))
+        }
+    };
+    let status = read_trimmed(dir.join("status")).unwrap_or_default();
+    let minutes_left = stock_rate
+        .filter(|&(_, rate)| rate > 0 && status == "Discharging")
+        .map(|(stock, rate)| (stock.saturating_mul(60) / rate).min(u32::MAX as u64) as u32);
+    Some(BatteryPower { power_uw, charging: status == "Charging", minutes_left })
+}
+
 pub fn set_charge_limit(limit: u8) -> io::Result<()> {
     if !(40..=100).contains(&limit) {
         return Err(io::Error::new(
@@ -139,5 +169,32 @@ mod tests {
         assert_eq!(r.read(BAT_THRESHOLD_PATH), "40\n");
         set_charge_limit(100).unwrap();
         assert_eq!(r.read(BAT_THRESHOLD_PATH), "100\n");
+    }
+
+    #[test]
+    fn read_power_from_power_now_or_current_times_voltage() {
+        let r = FakeRoot::new();
+        assert_eq!(read_power(), None);
+        r.write(BAT_STATUS_PATH, "Discharging\n")
+            .write("/sys/class/power_supply/BAT0/power_now", "30000000\n")
+            .write("/sys/class/power_supply/BAT0/energy_now", "60000000\n");
+        let p = read_power().unwrap();
+        assert_eq!((p.power_uw, p.charging, p.minutes_left), (30_000_000, false, Some(120)));
+
+        // Sin power_now: 2 A × 15 V = 30 W; charge_now/current_now = 3 Ah / 2 A = 90 min (corriente negativa).
+        let r = FakeRoot::new();
+        r.write(BAT_STATUS_PATH, "Discharging\n")
+            .write("/sys/class/power_supply/BAT0/current_now", "-2000000\n")
+            .write("/sys/class/power_supply/BAT0/voltage_now", "15000000\n")
+            .write("/sys/class/power_supply/BAT0/charge_now", "3000000\n");
+        let p = read_power().unwrap();
+        assert_eq!((p.power_uw, p.minutes_left), (30_000_000, Some(90)));
+
+        // Cargando o con consumo 0: sin estimación.
+        r.write(BAT_STATUS_PATH, "Charging\n");
+        let p = read_power().unwrap();
+        assert!(p.charging && p.minutes_left.is_none());
+        r.write(BAT_STATUS_PATH, "Discharging\n").write("/sys/class/power_supply/BAT0/current_now", "0\n");
+        assert_eq!(read_power().unwrap().minutes_left, None);
     }
 }

@@ -3,7 +3,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Axis, Block, BorderType, Borders, Chart, Dataset, GraphType, Paragraph, Tabs,
+    Axis, Block, BorderType, Borders, Chart, Dataset, GraphType, Paragraph, Sparkline, Tabs,
 };
 use ratatui::Frame;
 
@@ -11,6 +11,7 @@ use super::state::{
     parse_hex_rgb, ActiveTab, AppState, AuraTarget, AURA_MODES, AURA_SPEEDS, AURA_ZONES,
     LED_NAMES, LED_SHORT, LED_VISUAL_ROWS, QUICK_COLORS,
 };
+use super::monitor::fmt_minutes;
 use super::theme::Theme;
 
 pub fn draw(frame: &mut Frame, app: &AppState) {
@@ -41,6 +42,7 @@ pub fn draw(frame: &mut Frame, app: &AppState) {
         ActiveTab::Aura => draw_aura_tab(frame, root[3], app, &theme),
         ActiveTab::Power => draw_power_tab(frame, root[3], app, &theme),
         ActiveTab::Fans => draw_fans_tab(frame, root[3], app, &theme),
+        ActiveTab::Monitor => draw_monitor_tab(frame, root[3], app, &theme),
     }
 
     draw_footer(frame, root[4], app, &theme);
@@ -190,14 +192,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
 }
 
 fn draw_telemetry(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
+    // Una caja para la CPU y una por ventilador con curva; sin ventiladores solo queda la temperatura.
+    let fan_labels = ["CPU FAN", "GPU FAN", "MID FAN"];
+    let fans: Vec<usize> = app.fan_channels().iter().map(|c| *c as usize - 1).collect();
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(25),
-            Constraint::Percentage(25),
-            Constraint::Percentage(25),
-            Constraint::Percentage(25),
-        ])
+        .constraints(vec![Constraint::Ratio(1, fans.len() as u32 + 1); fans.len() + 1])
         .split(area);
 
     let temp_val = app
@@ -223,8 +223,7 @@ fn draw_telemetry(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) 
         cols[0],
     );
 
-    let fan_labels = ["CPU FAN", "GPU FAN", "MID FAN"];
-    for i in 0..3 {
+    for (col, &i) in fans.iter().enumerate() {
         let rpm = app.fan_rpms[i];
         let txt = rpm.map(|v| format!("{v} RPM")).unwrap_or_else(|| "—".into());
         let ratio = rpm.map(|v| (v as f32 / 6000.0).min(1.0)).unwrap_or(0.0);
@@ -239,7 +238,7 @@ fn draw_telemetry(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) 
             ])
             .alignment(Alignment::Center)
             .block(view_block(fan_labels[i], theme)),
-            cols[i + 1],
+            cols[col + 1],
         );
     }
 }
@@ -247,7 +246,7 @@ fn draw_telemetry(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) 
 fn draw_profiles_and_tabs(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+        .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
         .split(area);
 
     let profs = [
@@ -256,7 +255,10 @@ fn draw_profiles_and_tabs(frame: &mut Frame, area: Rect, app: &AppState, theme: 
         ("3", "performance", "Turbo"),
     ];
     let mut spans = Vec::new();
-    for (k, id, label) in profs {
+    if app.caps.profiles.is_empty() {
+        spans.push(Span::styled(" no soportado en este equipo", Style::default().fg(theme.muted)));
+    }
+    for (k, id, label) in profs.into_iter().filter(|(_, id, _)| app.profile_available(id)) {
         let active = app.active_profile == id;
         let style = if active {
             Style::default()
@@ -274,9 +276,9 @@ fn draw_profiles_and_tabs(frame: &mut Frame, area: Rect, app: &AppState, theme: 
         cols[0],
     );
 
-    let titles = vec![" [F1] Aura & 8 LEDs ", " [F2] Potencia & GPU ", " [F3] Curvas Fan "];
-    let tabs = Tabs::new(titles)
-        .select(app.tab as usize)
+    let visible = app.visible_tabs();
+    let tabs = Tabs::new(visible.iter().map(|t| t.title()))
+        .select(visible.iter().position(|t| *t == app.tab).unwrap_or(0))
         .block(chrome_block("VISTA (Tab)", theme))
         .style(Style::default().fg(theme.muted))
         .highlight_style(
@@ -285,6 +287,7 @@ fn draw_profiles_and_tabs(frame: &mut Frame, area: Rect, app: &AppState, theme: 
                 .bg(theme.title_bg)
                 .add_modifier(Modifier::BOLD),
         )
+        .padding("", "")
         .divider("│");
     frame.render_widget(tabs, cols[1]);
 }
@@ -488,19 +491,21 @@ fn draw_power_tab(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) 
     let min_spaced_height = if app.pending_reboot { 19 } else { 18 };
     let spaced = area.height >= min_spaced_height;
     let mut lines = Vec::new();
-    lines.push(sel_row(
-        app.power_row == 0,
-        "Límite batería",
-        format!(
-            "{:3}%  {}  [40..100]",
-            app.charge_limit,
-            make_bar((app.charge_limit as f32 - 40.0) / 60.0, 20)
-        ),
-        theme.ok,
-        theme,
-    ));
+    if app.power_row_visible(0) {
+        lines.push(sel_row(
+            app.power_row == 0,
+            "Límite batería",
+            format!(
+                "{:3}%  {}  [40..100]",
+                app.charge_limit,
+                make_bar((app.charge_limit as f32 - 40.0) / 60.0, 20)
+            ),
+            theme.ok,
+            theme,
+        ));
+    }
 
-    for (idx, s) in app.sliders.iter().enumerate() {
+    for (idx, s) in app.sliders.iter().enumerate().filter(|(i, _)| app.power_row_visible(i + 1)) {
         if spaced {
             lines.push(Line::raw(""));
         }
@@ -517,28 +522,34 @@ fn draw_power_tab(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) 
     if spaced {
         lines.push(Line::raw(""));
     }
-    lines.push(sel_row(
-        app.power_row == 6,
-        "Panel Overdrive",
-        if app.panel_overdrive { "[x] Activado" } else { "[ ] Desactivado" }.into(),
-        if app.panel_overdrive { theme.ok } else { theme.muted },
-        theme,
-    ));
-    lines.push(sel_row(
-        app.power_row == 7,
-        "Boot Sound",
-        if app.boot_sound { "[x] Activado" } else { "[ ] Desactivado" }.into(),
-        if app.boot_sound { theme.ok } else { theme.muted },
-        theme,
-    ));
-    let mux_txt = if app.gpu_mux_hybrid { "Hybrid / Optimus (1)" } else { "Dedicated / dGPU (0)" };
-    lines.push(sel_row(
-        app.power_row == 8,
-        "GPU MUX (reboot)",
-        format!("◀ {mux_txt} ▶"),
-        theme.warn,
-        theme,
-    ));
+    if app.power_row_visible(6) {
+        lines.push(sel_row(
+            app.power_row == 6,
+            "Panel Overdrive",
+            if app.panel_overdrive { "[x] Activado" } else { "[ ] Desactivado" }.into(),
+            if app.panel_overdrive { theme.ok } else { theme.muted },
+            theme,
+        ));
+    }
+    if app.power_row_visible(7) {
+        lines.push(sel_row(
+            app.power_row == 7,
+            "Boot Sound",
+            if app.boot_sound { "[x] Activado" } else { "[ ] Desactivado" }.into(),
+            if app.boot_sound { theme.ok } else { theme.muted },
+            theme,
+        ));
+    }
+    if app.power_row_visible(8) {
+        let mux_txt = if app.gpu_mux_hybrid { "Hybrid / Optimus (1)" } else { "Dedicated / dGPU (0)" };
+        lines.push(sel_row(
+            app.power_row == 8,
+            "GPU MUX (reboot)",
+            format!("◀ {mux_txt} ▶"),
+            theme.warn,
+            theme,
+        ));
+    }
 
     lines.push(Line::raw(""));
     if app.pending_reboot {
@@ -634,15 +645,75 @@ fn draw_fans_tab(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     );
 }
 
+/// Una fila del monitor: título con el valor actual y un sparkline con el historial.
+fn draw_series(frame: &mut Frame, area: Rect, title: String, ring: &super::monitor::Ring, max: u64, theme: &Theme) {
+    let block = view_block(&title, theme);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Sparkline::default()
+            .data(ring.tail(inner.width as usize).iter().copied())
+            .max(max.max(1))
+            .style(Style::default().fg(theme.accent_alt).bg(theme.view_bg)),
+        inner,
+    );
+}
+
+fn draw_monitor_tab(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
+    let m = &app.monitor;
+    if !m.has_data() {
+        frame.render_widget(
+            Paragraph::new(" No soportado: este equipo no expone sensores de temperatura, ventiladores ni batería.")
+                .style(Style::default().fg(theme.muted))
+                .block(view_block("MONITOR (últimos ~5 min)", theme)),
+            area,
+        );
+        return;
+    }
+    let fan_labels = ["CPU FAN", "GPU FAN", "MID FAN"];
+    let temp = |label: &str, t: Option<f32>| format!("{label}: {}", t.map_or("—".into(), |t| format!("{t:.1}°C")));
+    let mut rows: Vec<(String, &super::monitor::Ring, u64)> = Vec::new();
+    if !m.cpu.is_empty() {
+        rows.push((temp("CPU", app.cpu_temp), &m.cpu, 100));
+    }
+    if !m.gpu.is_empty() {
+        rows.push((temp("GPU AMD", app.gpu_temp), &m.gpu, 100));
+    }
+    for i in app.fan_channels().iter().map(|c| *c as usize - 1).filter(|&i| !m.fans[i].is_empty()) {
+        let rpm = app.fan_rpms[i].map_or("—".into(), |v| format!("{v} RPM"));
+        rows.push((format!("{}: {rpm}", fan_labels[i]), &m.fans[i], 6000));
+    }
+    if let (Some(p), false) = (&app.bat_power, m.power.is_empty()) {
+        let eta = match (p.charging, p.minutes_left) {
+            (true, _) => "cargando".to_string(),
+            (false, Some(min)) => format!("quedan ~{}", fmt_minutes(min)),
+            (false, None) => "sin estimación".to_string(),
+        };
+        // Escala mínima de 30 W para que un consumo bajo no llene la barra.
+        rows.push((format!("BATERÍA: {:.1} W · {eta}", p.power_uw as f64 / 1e6), &m.power, m.power.max().max(300)));
+    }
+    let areas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(vec![Constraint::Fill(1); rows.len()])
+        .split(area);
+    for (a, (title, ring, max)) in areas.iter().zip(rows) {
+        draw_series(frame, *a, title, ring, max, theme);
+    }
+}
+
 fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let col = if app.status_is_err { theme.err } else { theme.ok };
-    let line = Line::from(vec![
-        Span::styled(
-            format!(" {} ", app.status_msg),
-            Style::default().fg(col).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  │  q: salir", Style::default().fg(theme.muted)),
-    ]);
+    let mut spans: Vec<Span> = app
+        .warnings()
+        .into_iter()
+        .map(|w| Span::styled(format!(" {w} │"), Style::default().fg(theme.warn).add_modifier(Modifier::BOLD)))
+        .collect();
+    spans.push(Span::styled(
+        format!(" {} ", app.status_msg),
+        Style::default().fg(col).add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled("  │  q: salir", Style::default().fg(theme.muted)));
+    let line = Line::from(spans);
     frame.render_widget(
         Paragraph::new(line).block(
             Block::default()
@@ -936,7 +1007,7 @@ mod tests {
         let mut app = AppState::new();
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             app.theme_watcher.set_mode(mode);
-            for tab in [ActiveTab::Aura, ActiveTab::Power, ActiveTab::Fans] {
+            for tab in ActiveTab::ALL {
                 app.tab = tab;
                 terminal.draw(|f| draw(f, &app)).unwrap();
                 let txt = buf_to_string(terminal.backend().buffer());
@@ -948,6 +1019,88 @@ mod tests {
                 }
                 assert!(txt.contains('┌') && txt.contains('┘'));
             }
+        }
+    }
+
+    /// Equipo falso aislado del host: la raíz de sysfs se descarta al soltar `FakeRoot`.
+    fn fake_app(caps: crate::caps::Capabilities) -> (crate::sysfs::fake::FakeRoot, AppState) {
+        let r = crate::sysfs::fake::FakeRoot::new();
+        let mut app = AppState::new();
+        app.caps = caps;
+        app.tab = ActiveTab::Aura;
+        app.apply_caps();
+        (r, app)
+    }
+
+    #[test]
+    fn bare_machine_hides_controls_and_shows_unsupported_without_panic() {
+        let (_r, mut app) = fake_app(crate::caps::Capabilities::from_text("board=unknown"));
+        assert_eq!(app.visible_tabs(), [ActiveTab::Monitor]);
+        assert_eq!(app.tab, ActiveTab::Monitor);
+        for tab in ActiveTab::ALL {
+            app.tab = tab; // incluso forzando una pestaña oculta no debe haber panic
+            let txt = buf_to_string(&render_to_buf(&app));
+            assert!(txt.contains("no soportado en este equipo"), "{tab:?}");
+            assert!(!txt.contains("FAN") && !txt.contains("[F1]") && !txt.contains("[1] Silencioso"));
+        }
+        app.tab = ActiveTab::Monitor;
+        assert!(buf_to_string(&render_to_buf(&app)).contains("No soportado: este equipo no expone sensores"));
+    }
+
+    #[test]
+    fn g614pr_shows_every_tab_and_two_fan_machine_hides_the_third() {
+        let (_r, mut app) = fake_app(crate::tui::state::full_caps());
+        assert_eq!(app.visible_tabs(), ActiveTab::ALL);
+        let txt = buf_to_string(&render_to_buf(&app));
+        assert!(["[F1]", "[F2]", "[F3]", "[F4] Monitor", "MID FAN", "[2] Balanceado"].iter().all(|t| txt.contains(t)));
+
+        app.caps.fan_curves.pop();
+        app.caps.profiles = vec!["balanced".into()];
+        app.caps.aura = false;
+        app.caps.charge_limit = false;
+        app.apply_caps();
+        let txt = buf_to_string(&render_to_buf(&app));
+        assert!(!txt.contains("MID FAN") && !txt.contains("[F1]") && !txt.contains("[1] Silencioso"));
+        assert!(txt.contains("GPU FAN") && txt.contains("[2] Balanceado"));
+        app.tab = ActiveTab::Power;
+        assert!(!buf_to_string(&render_to_buf(&app)).contains("Límite batería"));
+        assert_eq!(app.power_row, 1, "la selección salta la fila de límite de carga oculta");
+    }
+
+    #[test]
+    fn monitor_tab_snapshot_with_fixed_data() {
+        let (_r, mut app) = fake_app(crate::tui::state::full_caps());
+        app.tab = ActiveTab::Monitor;
+        app.cpu_temp = Some(62.0);
+        app.fan_rpms = [Some(3100), Some(2900), None];
+        app.bat_power = Some(crate::sysfs::battery::BatteryPower { power_uw: 24_500_000, charging: false, minutes_left: Some(125) });
+        for t in [40.0, 50.0, 62.0] {
+            app.monitor.sample(Some(t), None, [Some(3000), Some(2900), None], Some(24_500_000));
+        }
+        let txt = buf_to_string(&render_to_buf(&app));
+        for want in ["CPU: 62.0°C", "CPU FAN: 3100 RPM", "GPU FAN: 2900 RPM", "BATERÍA: 24.5 W · quedan ~2 h 05 min"] {
+            assert!(txt.contains(want), "falta {want:?}");
+        }
+        assert!(!txt.contains("GPU:") && !txt.contains("MID FAN: "), "sin GPU hwmon ni datos del tercer fan no se dibujan");
+        assert!(txt.chars().any(|c| ('▁'..='█').contains(&c)), "debe haber barras de sparkline");
+
+        app.bat_power.as_mut().unwrap().charging = true;
+        assert!(buf_to_string(&render_to_buf(&app)).contains("BATERÍA: 24.5 W · cargando"));
+    }
+
+    #[test]
+    fn footer_shows_warnings_only_when_they_apply() {
+        let (_r, mut app) = fake_app(crate::tui::state::full_caps());
+        app.cpu_temp = Some(89.9);
+        app.pending_reboot = false;
+        assert!(app.warnings().is_empty());
+        assert!(!buf_to_string(&render_to_buf(&app)).contains("[!]"));
+        app.cpu_temp = Some(91.0);
+        app.pending_reboot = true;
+        app.active_rule = Some("juego".into());
+        let txt = buf_to_string(&render_to_buf(&app));
+        for want in ["[!] Temperatura alta: 91°C", "[!] Reinicio pendiente (MUX)", "Regla: juego"] {
+            assert!(txt.contains(want), "falta {want:?}");
         }
     }
 }

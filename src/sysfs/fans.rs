@@ -89,6 +89,12 @@ pub fn read_cpu_temp_c() -> Option<f32> {
     raw.parse::<f32>().ok().map(|m| m / 1000.0)
 }
 
+/// Temperatura de la GPU AMD (`amdgpu`): en Ryzen con NVIDIA es la iGPU, no la dGPU (NVIDIA propietario no expone hwmon).
+pub fn read_gpu_temp_c() -> Option<f32> {
+    let raw = read_trimmed(find_hwmon("amdgpu")?.join("temp1_input")).ok()?;
+    raw.parse::<f32>().ok().map(|m| m / 1000.0)
+}
+
 /// Parsea una cadena de curva de 8 puntos con formato `temp:pct,temp:pct,...` (pct 0..=100).
 pub fn parse_curve_spec(channel: FanChannel, spec: &str) -> Result<FanCurve, String> {
     let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -367,5 +373,13 @@ mod fs_tests {
         assert_eq!(r.read(&format!("{CURVE}/pwm2_enable")), "1\n");
         assert!(!r.path(&format!("{CURVE}/pwm3_enable")).exists(), "no debe crear un 3.er ventilador");
         assert_eq!(read_cpu_temp_c(), Some(61.0));
+    }
+
+    #[test]
+    fn gpu_temp_only_with_amdgpu_hwmon() {
+        let r = FakeRoot::new();
+        assert_eq!(read_gpu_temp_c(), None);
+        r.write("/sys/class/hwmon/hwmon3/name", "amdgpu\n").write("/sys/class/hwmon/hwmon3/temp1_input", "47500\n");
+        assert_eq!(read_gpu_temp_c(), Some(47.5));
     }
 }
